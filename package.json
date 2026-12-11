@@ -1,0 +1,16 @@
+{
+  "name": "courtside",
+  "version": "1.0.0",
+  "description": "A friendly single-page viewer for badminton league tables, fixtures, results and player rankings, backed by a caching proxy for the Meet and Play API.",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server/server.js",
+    "dev": "node --watch-path=server server/server.js",
+    "test": "node --test test/*.test.js"
+  }
+}

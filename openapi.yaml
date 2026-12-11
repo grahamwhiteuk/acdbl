@@ -1,0 +1,3818 @@
+openapi: 3.0.3
+info:
+  title: Meet and Play API (unofficial)
+  version: 0.1.0-reverse-engineered
+  description: |
+    Unofficial, reverse-engineered description of the back-end API behind
+    <https://www.meetandplay.co.uk> ("Online Sports League Management Software",
+    currently hosting the Aldershot and Camberley District Badminton League).
+
+    The API has no published documentation. This specification was derived on
+    2026-10-19 from the production Angular client bundle
+    (`main.6cd79a4c00ca4a52.js`) and from live, unauthenticated requests.
+    Request bodies, parameter meanings and authenticated responses are inferred
+    from how the client builds and consumes them. Every operation carries
+    `x-response-observed`: `true` when the success response schema was checked
+    against a live response, `false` when it is inferred from client code only.
+
+    ## Conventions
+    * ASP.NET Core on Azure App Service (IIS). Routing is case-insensitive;
+      paths here use the casing the client uses.
+    * Response JSON uses camelCase. Request bodies are bound case-insensitively
+      (the client sends a mix of camelCase and PascalCase; both work).
+    * Date-times are ISO 8601 **without** a UTC offset (UK local time), e.g.
+      `2026-09-02T19:30:00`.
+    * Many write operations report failure inside a `200` body (a `false`
+      boolean, `success: false`, a `message`, or an `error` string) rather than
+      with an HTTP error status. Some unhandled server errors are also returned
+      as `200` with a `message` property.
+    * Model-validation failures return `400` `application/problem+json`
+      (`ValidationProblemDetails`). Non-JSON request bodies return `415`.
+    * An unknown league or club id returns `500` with an empty body; an
+      unknown fixture id returns `204`.
+    * CORS only allows the origin `https://www.meetandplay.co.uk` (request
+      headers `authorization` and `content-type`).
+
+    ## Authentication
+    `POST /user/login` returns a JWT in `token`. The web client stores it in a
+    `jwtToken` cookie (4-day expiry) and sends `Authorization: Bearer <token>`
+    on every API request. Many public read endpoints accept the token
+    optionally and use it to fill per-user permission flags such as
+    `userCanAddNote`, `userIsMember` or `userCanConfirm`.
+
+    * `401` + `application/problem+json`: missing or invalid token.
+    * `401` + `{"deniedAccess": true}`: valid token, but the user lacks
+      permission for the action.
+    * `409`: the account exists but has not been confirmed yet
+      (`POST /user/confirm`).
+
+    Write operations check authorization inside the handler, after the body
+    has been bound, so an invalid body can produce `400`/`415` before any
+    `401`.
+
+    ## Identifiers and privacy
+    For anonymous callers, player lists (`/club/{clubId}/players`,
+    `/team/{teamId}/players`, ...) return `personId: 0`. The real person id is
+    still present in `statsLink` (e.g. `/club/18/stats/398`) and in the
+    statistics endpoints.
+
+    ## Roles
+    League and club officer role ids: `1` Chair, `2` General Secretary,
+    `3` Match Secretary, `4` Treasurer, `5` Web Admin, `6` Ex-Officio.
+    Team role id `1` is Captain.
+  contact:
+    name: Unofficial specification (not affiliated with Meet and Play)
+servers:
+  - url: https://productionmeetandplaycoukapi.azurewebsites.net
+    description: Production
+security:
+  - bearerAuth: []
+tags:
+  - name: About
+  - name: User
+    description: Account, login, password and preference management.
+  - name: Me
+    description: Data scoped to the logged-in user (resolved from the bearer token).
+  - name: Search
+  - name: Sports
+  - name: Leagues
+  - name: Clubs
+  - name: Sessions
+    description: Club playing / training sessions.
+  - name: Divisions
+  - name: Teams
+  - name: Players
+  - name: Fixtures
+  - name: Statistics
+  - name: Venues
+  - name: Notes
+    description: News items attached to a league or club.
+  - name: Messages
+  - name: Favourites
+  - name: Calendar
+  - name: Reports
+  - name: Invites
+  - name: Admin
+
+paths:
+  # ---------------------------------------------------------------- About
+  /about/stats:
+    get:
+      tags: [About]
+      operationId: getAboutStats
+      summary: Site-wide totals
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      responses:
+        '200':
+          description: Counts of leagues, clubs and players.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AboutStats'}
+
+  # ---------------------------------------------------------------- User
+  /user/login:
+    post:
+      tags: [User]
+      operationId: login
+      summary: Log in with email and password
+      description: |
+        On bad credentials the response is `200` with `userId: 0` and a
+        `message`. For an unconfirmed account the response is an error status
+        (handled by the client as `409`) whose body is still a `UserSession`
+        holding a token for use with `POST /user/confirm`.
+      security: []
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/LoginRequest'}
+      responses:
+        '200':
+          description: Login result.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/UserSession'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '409':
+          description: Account not yet confirmed.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/UserSession'}
+  /user/create:
+    post:
+      tags: [User]
+      operationId: createUser
+      summary: Register a new user account
+      description: >-
+        On success returns a session (non-zero `userId`); the client then
+        sends the user to the confirmation step. On failure `userId` is `0`
+        and `message` explains why.
+      security: []
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateUserRequest'}
+      responses:
+        '200':
+          description: Registration result.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/UserSession'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+  /user/confirm:
+    post:
+      tags: [User]
+      operationId: confirmUser
+      summary: Confirm a new account with the emailed verification code
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ConfirmUserRequest'}
+      responses:
+        '200':
+          description: Confirmation result; `confirmed` is `true` on success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/UserSession'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /user/token:
+    get:
+      tags: [User]
+      operationId: checkUserToken
+      summary: Resolve the bearer token to a user id
+      description: Returns the user id for a valid token, or `0` when no valid token is supplied.
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      responses:
+        '200':
+          description: User id.
+          content:
+            application/json:
+              schema: {type: integer, format: int64, example: 0}
+  /user/changepasswordnotify:
+    get:
+      tags: [User]
+      operationId: triggerNewPasswordCode
+      summary: Email a verification code needed to change the password
+      x-response-observed: false
+      responses:
+        '200':
+          description: '`true` if the email was sent.'
+          content:
+            application/json:
+              schema: {type: boolean}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /user/changepassword:
+    post:
+      tags: [User]
+      operationId: changePassword
+      summary: Change the password of the logged-in user
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ChangePasswordRequest'}
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SuccessMessage'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {$ref: '#/components/responses/Unconfirmed'}
+  /user/forgottenpasswordnotify:
+    post:
+      tags: [User]
+      operationId: triggerForgottenPasswordCode
+      summary: Email a password-reset verification code
+      security: []
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ForgottenPasswordRequest'}
+      responses:
+        '200':
+          description: '`true` if the email address and memorable code matched and a code was sent.'
+          content:
+            application/json:
+              schema: {type: boolean}
+  /user/resetforgottenpassword:
+    post:
+      tags: [User]
+      operationId: resetForgottenPassword
+      summary: Set a new password using the emailed reset code
+      security: []
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ResetForgottenPasswordRequest'}
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SuccessMessage'}
+  /user/linktoplayer:
+    post:
+      tags: [User]
+      operationId: linkToPlayer
+      summary: Link the logged-in user to an existing player record
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [personId]
+              properties:
+                personId: {type: integer, format: int64}
+      responses:
+        '200':
+          description: '`true` if linked; `false` if refused (e.g. the player is under 18).'
+          content:
+            application/json:
+              schema: {type: boolean}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /user/memorableinformation:
+    post:
+      tags: [User]
+      operationId: updateUserMemorableInformation
+      summary: Set the memorable code used for account recovery
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [memorableCode]
+              properties:
+                memorableCode: {$ref: '#/components/schemas/MemorableCode'}
+      responses:
+        '200':
+          description: '`true` on success.'
+          content:
+            application/json:
+              schema: {type: boolean}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /user/checkmemorableinformation:
+    get:
+      tags: [User]
+      operationId: isMemorableCodeSet
+      summary: Whether the logged-in user has set a memorable code
+      x-response-observed: false
+      responses:
+        '200':
+          description: '`true` if a memorable code exists.'
+          content:
+            application/json:
+              schema: {type: boolean}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /user/getuserroles:
+    post:
+      tags: [User]
+      operationId: getUserRoles
+      summary: Officer roles the logged-in user holds for a league or club
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/EntityReference'}
+      responses:
+        '200':
+          description: Roles with their `selected` state.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Role'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /user/updateuserroles:
+    post:
+      tags: [User]
+      operationId: updateUserRoles
+      summary: Request or update officer roles for a league or club
+      description: Role requests appear in `GET /admin/pendingapprovals` until approved.
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/EntityRoles'}
+      responses:
+        '200':
+          description: Truthy on success.
+          content:
+            application/json:
+              schema: {type: boolean}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /user/preferences:
+    get:
+      tags: [User]
+      operationId: getUserPreferences
+      summary: Notification preferences of the logged-in user
+      x-response-observed: false
+      responses:
+        '200':
+          description: Preferences.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/UserPreferences'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /user/updatepreferences:
+    post:
+      tags: [User]
+      operationId: setUserPreferences
+      summary: Update notification preferences
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UserPreferences'}
+      responses:
+        '200':
+          description: Truthy on success.
+          content:
+            application/json:
+              schema: {type: boolean}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+
+  # ---------------------------------------------------------------- Me
+  /players/user:
+    get:
+      tags: [Me]
+      operationId: loadPlayersForUser
+      summary: Player record(s) linked to the logged-in user
+      x-response-observed: false
+      responses:
+        '200':
+          description: Linked players (the client uses the first element).
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/PlayerDetail'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /Player/Clubs:
+    get:
+      tags: [Me]
+      operationId: getClubsForPlayer
+      summary: Clubs of the logged-in user's player
+      x-response-observed: false
+      responses:
+        '200':
+          description: Clubs.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Club'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /Player/Leagues:
+    get:
+      tags: [Me]
+      operationId: getLeaguesForPlayer
+      summary: Leagues of the logged-in user's player
+      x-response-observed: false
+      responses:
+        '200':
+          description: Leagues.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/League'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /Player/Teams:
+    get:
+      tags: [Me]
+      operationId: getTeamsForPlayer
+      summary: Teams of the logged-in user's player
+      x-response-observed: false
+      responses:
+        '200':
+          description: Teams.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Team'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /Player/Fixtures:
+    get:
+      tags: [Me]
+      operationId: getFixturesForPlayer
+      summary: Fixtures of the logged-in user's teams
+      x-response-observed: false
+      responses:
+        '200':
+          description: Fixtures.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Fixture'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /Player/FixtureAttributes:
+    get:
+      tags: [Me]
+      operationId: getFixtureAttributesForPlayer
+      summary: Sport-specific attributes for the fixtures in /Player/Fixtures
+      x-response-observed: false
+      responses:
+        '200':
+          description: Attribute values keyed by `fixtureId`.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/FixtureAttributeValue'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /Player/FixturesCommittee:
+    get:
+      tags: [Me]
+      operationId: getFixturesForCommitteePlayer
+      summary: Fixtures visible to the user through club/league officer roles
+      x-response-observed: false
+      responses:
+        '200':
+          description: Fixtures.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Fixture'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /Player/FixtureAttributesCommittee:
+    get:
+      tags: [Me]
+      operationId: getFixtureAttributesForCommitteePlayer
+      summary: Sport-specific attributes for /Player/FixturesCommittee
+      x-response-observed: false
+      responses:
+        '200':
+          description: Attribute values keyed by `fixtureId`.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/FixtureAttributeValue'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /Player/OutstandingResults:
+    get:
+      tags: [Me]
+      operationId: getOutstandingResultsForPlayer
+      summary: Fixtures awaiting a result entry or confirmation by the user
+      x-response-observed: false
+      responses:
+        '200':
+          description: Fixtures.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Fixture'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /Player/UpcomingFixtureCount:
+    get:
+      tags: [Me]
+      operationId: getUpcomingFixtureCount
+      summary: Number of upcoming fixtures for the user
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      responses:
+        '200':
+          description: Count (`0` when anonymous).
+          content:
+            application/json:
+              schema: {type: integer}
+  /Player/OutstandingFixtureCount:
+    get:
+      tags: [Me]
+      operationId: getOutstandingFixtureCount
+      summary: Number of fixtures with outstanding results for the user
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      responses:
+        '200':
+          description: Count (`0` when anonymous).
+          content:
+            application/json:
+              schema: {type: integer}
+  /Player/NewLeagueNotes:
+    get:
+      tags: [Me]
+      operationId: getLeagueNewNotesCount
+      summary: Number of unread league news items for the user
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      responses:
+        '200':
+          description: Count (`0` when anonymous).
+          content:
+            application/json:
+              schema: {type: integer}
+  /Player/NewClubNotes:
+    get:
+      tags: [Me]
+      operationId: getClubNewNotesCount
+      summary: Number of unread club news items for the user
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      responses:
+        '200':
+          description: Count (`0` when anonymous).
+          content:
+            application/json:
+              schema: {type: integer}
+
+  # ---------------------------------------------------------------- Search
+  /search/leagues/name/{name}:
+    get:
+      tags: [Search]
+      operationId: searchLeaguesByName
+      summary: Search leagues by name
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/SearchTerm'}
+      responses:
+        '200':
+          description: Matches.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/SearchResult'}
+  /search/clubs/name/{name}:
+    get:
+      tags: [Search]
+      operationId: searchClubsByName
+      summary: Search clubs by name
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/SearchTerm'}
+      responses:
+        '200':
+          description: Matches.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/SearchResult'}
+  /search/clubs/location/{location}:
+    get:
+      tags: [Search]
+      operationId: searchClubsByLocation
+      summary: Search clubs by town / location
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - name: location
+          in: path
+          required: true
+          description: Free-text location (the client HTML-sanitizes it before use).
+          schema: {type: string, example: Farnham}
+      responses:
+        '200':
+          description: Matches.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/SearchResult'}
+
+  # ---------------------------------------------------------------- Sports
+  /Sports:
+    get:
+      tags: [Sports]
+      operationId: getAllSports
+      summary: List sports
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      responses:
+        '200':
+          description: Sports.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Sport'}
+  /Sports/{sportId}:
+    get:
+      tags: [Sports]
+      operationId: getSport
+      summary: Get a sport
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/SportId'}
+      responses:
+        '200':
+          description: Sport.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Sport'}
+  /Sports/PlayerAttributes:
+    get:
+      tags: [Sports]
+      operationId: getAllSportPlayerAttributes
+      summary: Sport-specific player attribute definitions (e.g. "BE Number")
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      responses:
+        '200':
+          description: Attribute definitions (`attributeValue` is null).
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/SportAttribute'}
+  /Sports/FixtureAttributes:
+    get:
+      tags: [Sports]
+      operationId: getAllSportFixtureAttributes
+      summary: Sport-specific fixture attribute definitions (e.g. "Number of courts")
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      responses:
+        '200':
+          description: Attribute definitions (`attributeValue` is null).
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/SportAttribute'}
+  /Sports/FixtureAttributes/{sportId}:
+    get:
+      tags: [Sports]
+      operationId: getSportFixtureAttributes
+      summary: Fixture attribute definitions for one sport
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/SportId'}
+      responses:
+        '200':
+          description: Attribute definitions.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/SportAttribute'}
+
+  # ---------------------------------------------------------------- Leagues
+  /Leagues/Sport/{sportId}:
+    get:
+      tags: [Leagues]
+      operationId: getLeagues
+      summary: List leagues for a sport
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/SportId'}
+      responses:
+        '200':
+          description: Leagues (`description` is null in this listing).
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/League'}
+  /Leagues/{leagueId}:
+    get:
+      tags: [Leagues]
+      operationId: getLeague
+      summary: Get a league
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/LeagueId'}
+      responses:
+        '200':
+          description: League.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/League'}
+        '500': {$ref: '#/components/responses/NotFoundAsServerError'}
+  /League/{leagueId}/formats:
+    get:
+      tags: [Leagues]
+      operationId: getFormatsForLeague
+      summary: Match formats used in a league
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/LeagueId'}
+      responses:
+        '200':
+          description: Match formats.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/MatchFormat'}
+  /League/{leagueId}/SeniorFormats:
+    get:
+      tags: [Leagues]
+      operationId: getSeniorFormatsForLeague
+      summary: Senior (non-junior) match formats in the current season
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/LeagueId'}
+      responses:
+        '200':
+          description: Match formats.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/MatchFormat'}
+  /League/{leagueId}/SeniorFormatsArchive:
+    get:
+      tags: [Leagues]
+      operationId: getSeniorFormatsForLeagueArchive
+      summary: Senior match formats from the previous (archived) season
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/LeagueId'}
+      responses:
+        '200':
+          description: Match formats.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/MatchFormat'}
+  /League/{leagueId}/fixtures:
+    get:
+      tags: [Leagues, Fixtures]
+      operationId: getFixturesForLeague
+      summary: All fixtures in a league for the current season
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/LeagueId'}
+      responses:
+        '200':
+          description: Fixtures. `sportFixtureAttributes` is empty; join with `/League/{leagueId}/FixtureAttributes`.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Fixture'}
+  /League/{leagueId}/FixtureAttributes:
+    get:
+      tags: [Leagues, Fixtures]
+      operationId: getFixtureAttributesForLeague
+      summary: Sport-specific attribute values for every fixture in a league
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/LeagueId'}
+      responses:
+        '200':
+          description: Attribute values keyed by `fixtureId`.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/FixtureAttributeValue'}
+  /League/{leagueId}/Officers:
+    get:
+      tags: [Leagues]
+      operationId: getOfficersForLeague
+      summary: League committee officers
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/LeagueId'}
+      responses:
+        '200':
+          description: Officers.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Officer'}
+  /League/{leagueId}/attributes:
+    get:
+      tags: [Leagues]
+      operationId: getLeagueAttributes
+      summary: Keywords describing a league (used for SEO meta tags)
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/LeagueId'}
+      responses:
+        '200':
+          description: Keywords (e.g. towns the league covers).
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {type: string}
+                example: [League, Aldershot, Camberley, Badminton]
+  /League/{leagueId}/venues:
+    get:
+      tags: [Leagues, Venues]
+      operationId: getLeagueVenues
+      summary: Venues used by a league
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/LeagueId'}
+      responses:
+        '200':
+          description: Venues.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Venue'}
+  /League/{leagueId}/sessions/{venueId}:
+    get:
+      tags: [Leagues, Sessions]
+      operationId: getLeagueVenueSessions
+      summary: Club sessions held at a venue, for clubs in a league
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/LeagueId'}
+        - {$ref: '#/components/parameters/VenueId'}
+      responses:
+        '200':
+          description: Sessions; venue fields are null and `sessionTime` includes the day (e.g. "Wednesday, 19:30").
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/ClubSession'}
+  /League/{leagueId}/history:
+    get:
+      tags: [Leagues]
+      operationId: getLeaguePreviousSeasons
+      summary: Previous seasons of a league
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/LeagueId'}
+      responses:
+        '200':
+          description: Seasons.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/LeagueSeason'}
+  /League/{leagueId}/Clubs:
+    get:
+      tags: [Leagues, Clubs]
+      operationId: getClubsForLeague
+      summary: Clubs in a league
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/LeagueId'}
+      responses:
+        '200':
+          description: Clubs.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Club'}
+  /league/{leagueId}/Divisions:
+    get:
+      tags: [Leagues, Divisions]
+      operationId: getDivisionsForLeague
+      summary: Divisions in a league (current season)
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/LeagueId'}
+      responses:
+        '200':
+          description: Divisions.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Division'}
+  /league/{leagueId}/DivisionsArchive:
+    get:
+      tags: [Leagues, Divisions]
+      operationId: getDivisionsForLeagueArchive
+      summary: Divisions in a league (previous season)
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/LeagueId'}
+      responses:
+        '200':
+          description: Divisions.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Division'}
+  /league/{leagueId}/divisionsWithTeams:
+    get:
+      tags: [Leagues, Divisions]
+      operationId: getDivisionsWithTeamsForLeague
+      summary: Which clubs have teams in which divisions (current season)
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/LeagueId'}
+      responses:
+        '200':
+          description: Division / club pairs.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/DivisionClub'}
+  /league/{leagueId}/divisionswithteamsArchive:
+    get:
+      tags: [Leagues, Divisions]
+      operationId: getDivisionsWithTeamsForLeagueArchive
+      summary: Which clubs had teams in which divisions (previous season)
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/LeagueId'}
+      responses:
+        '200':
+          description: Division / club pairs.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/DivisionClub'}
+  /league/{leagueId}/division/{divisionId}/fixtures:
+    get:
+      tags: [Leagues, Divisions, Fixtures]
+      operationId: getFixturesForLeagueDivision
+      summary: Fixtures in one division of a league
+      description: The client builds this as `{entityType}/{entityId}/division/{divisionId}/fixtures` with `entityType` = `league`.
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/LeagueId'}
+        - {$ref: '#/components/parameters/DivisionId'}
+      responses:
+        '200':
+          description: Fixtures.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Fixture'}
+  /league/{leagueId}/reports/{reportName}:
+    get:
+      tags: [Leagues, Reports]
+      operationId: getReportData
+      summary: Run a league report
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/LeagueId'}
+        - name: reportName
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [outstandingresults, missingfixtures]
+      responses:
+        '200':
+          description: Report rows. `fixtureDate` is present for `outstandingresults` only.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/ReportRow'}
+        '404':
+          description: Unknown report name.
+  /league/edit:
+    post:
+      tags: [Leagues]
+      operationId: editLeague
+      summary: Edit league name, description and colour scheme
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/EditLeagueRequest'}
+      responses:
+        '200':
+          description: Saved (the client ignores the body).
+        '401': {$ref: '#/components/responses/Unauthorized'}
+
+  # ---------------------------------------------------------------- Clubs
+  /Clubs/{clubId}:
+    get:
+      tags: [Clubs]
+      operationId: getClub
+      summary: Get a club
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/ClubId'}
+      responses:
+        '200':
+          description: Club.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Club'}
+        '500': {$ref: '#/components/responses/NotFoundAsServerError'}
+  /Club/{clubId}/Leagues:
+    get:
+      tags: [Clubs, Leagues]
+      operationId: getLeaguesForClub
+      summary: Leagues a club plays in
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/ClubId'}
+      responses:
+        '200':
+          description: Leagues.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/League'}
+  /Club/{clubId}/TeamsInLeague/{leagueId}:
+    get:
+      tags: [Clubs, Teams]
+      operationId: getTeamsForClubInLeague
+      summary: A club's teams in one league
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/ClubId'}
+        - {$ref: '#/components/parameters/LeagueId'}
+      responses:
+        '200':
+          description: Teams.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Team'}
+  /Club/{clubId}/Teams:
+    get:
+      tags: [Clubs, Teams]
+      operationId: getTeamsForClub
+      summary: All teams of a club
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/ClubId'}
+      responses:
+        '200':
+          description: Teams.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Team'}
+  /club/{clubId}/fixtures:
+    get:
+      tags: [Clubs, Fixtures]
+      operationId: getFixturesForClub
+      summary: Fixtures involving a club
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/ClubId'}
+      responses:
+        '200':
+          description: Fixtures.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Fixture'}
+  /club/{clubId}/FixtureAttributes:
+    get:
+      tags: [Clubs, Fixtures]
+      operationId: getFixtureAttributesForClub
+      summary: Sport-specific attribute values for a club's fixtures
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/ClubId'}
+      responses:
+        '200':
+          description: Attribute values keyed by `fixtureId`.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/FixtureAttributeValue'}
+  /club/{clubId}/division/{divisionId}/fixtures:
+    get:
+      tags: [Clubs, Divisions, Fixtures]
+      operationId: getFixturesForClubDivision
+      summary: Fixtures in one division, as seen from a club
+      description: The client builds this as `{entityType}/{entityId}/division/{divisionId}/fixtures` with `entityType` = `club`.
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/ClubId'}
+        - {$ref: '#/components/parameters/DivisionId'}
+      responses:
+        '200':
+          description: Fixtures.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Fixture'}
+  /Club/{clubId}/Officers:
+    get:
+      tags: [Clubs]
+      operationId: getOfficersForClub
+      summary: Club committee officers
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/ClubId'}
+      responses:
+        '200':
+          description: Officers.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Officer'}
+  /Club/{clubId}/MatchResults:
+    get:
+      tags: [Clubs, Fixtures]
+      operationId: getMatchResultsForClub
+      summary: Completed match results involving a club
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/ClubId'}
+      responses:
+        '200':
+          description: Results.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/MatchResult'}
+  /club/{clubId}/attributes:
+    get:
+      tags: [Clubs]
+      operationId: getClubAttributes
+      summary: Keywords describing a club (used for SEO meta tags)
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/ClubId'}
+      responses:
+        '200':
+          description: Keywords.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {type: string}
+  /club/{clubId}/players:
+    get:
+      tags: [Clubs, Players]
+      operationId: getPlayersForClub
+      summary: Players registered with a club
+      description: For anonymous callers `personId` is `0`; the real id is the last segment of `statsLink`.
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/ClubId'}
+      responses:
+        '200':
+          description: Players.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Player'}
+  /club/{clubId}/Divisions:
+    get:
+      tags: [Clubs, Divisions]
+      operationId: getDivisionsForClub
+      summary: Divisions a club has teams in
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/ClubId'}
+      responses:
+        '200':
+          description: Divisions.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Division'}
+  /club/{clubId}/DivisionsInLeagues:
+    get:
+      tags: [Clubs, Divisions]
+      operationId: getDivisionsForLeaguesForClub
+      summary: All divisions of the club's leagues, flagged with club membership
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/ClubId'}
+      responses:
+        '200':
+          description: Divisions.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/ClubDivision'}
+  /club/edit:
+    post:
+      tags: [Clubs]
+      operationId: editClub
+      summary: Edit club details and colour scheme
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/EditClubRequest'}
+      responses:
+        '200':
+          description: Saved (the client ignores the body).
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /fixture/export/{clubId}:
+    get:
+      tags: [Clubs, Fixtures]
+      operationId: exportFixturesForClub
+      summary: Export a club's fixtures as CSV
+      x-response-observed: false
+      parameters:
+        - {$ref: '#/components/parameters/ClubId'}
+      responses:
+        '200':
+          description: CSV file (downloaded by the client as `<club name>Fixtures.csv`).
+          content:
+            text/csv:
+              schema: {type: string, format: binary}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /fixture/exportacdbl/{clubId}:
+    get:
+      tags: [Clubs, Fixtures]
+      operationId: exportFixturesForClubACDBL
+      summary: Export a club's fixtures as CSV in the ACDBL layout
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/ClubId'}
+      responses:
+        '200':
+          description: |
+            CSV with header
+            `Division,Home Team,Away Team,Match Date,Time,Courts,Venue`
+            (dates like `02 Sep 2026`, times like `19:30`).
+          headers:
+            Content-Disposition:
+              description: 'e.g. `attachment; filename="Tongham Badminton Club_Fixtures.csv"`'
+              schema: {type: string}
+          content:
+            text/csv:
+              schema: {type: string, format: binary}
+
+  # ---------------------------------------------------------------- Sessions
+  /Club/{clubId}/Sessions:
+    get:
+      tags: [Sessions, Clubs]
+      operationId: getSessionsForClub
+      summary: A club's regular sessions
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/ClubId'}
+      responses:
+        '200':
+          description: Sessions (club fields are null; venue fields populated).
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/ClubSession'}
+  /Club/{clubId}/Session/Create:
+    post:
+      tags: [Sessions]
+      operationId: addSession
+      summary: Add a club session
+      x-response-observed: false
+      parameters:
+        - {$ref: '#/components/parameters/ClubId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ClubSessionInput'}
+      responses:
+        '200':
+          description: The created session (with a non-zero `id`).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ClubSession'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /Club/{clubId}/Session/Edit:
+    post:
+      tags: [Sessions]
+      operationId: updateSession
+      summary: Update a club session
+      x-response-observed: false
+      parameters:
+        - {$ref: '#/components/parameters/ClubId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ClubSessionInput'}
+      responses:
+        '200':
+          description: The updated session.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ClubSession'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /Club/{clubId}/Session/Remove:
+    post:
+      tags: [Sessions]
+      operationId: removeSession
+      summary: Remove a club session
+      x-response-observed: false
+      parameters:
+        - {$ref: '#/components/parameters/ClubId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, clubId]
+              properties:
+                id: {type: integer, format: int64, description: Session id.}
+                clubId: {type: integer, format: int64}
+      responses:
+        '200':
+          description: Removed (the client ignores the body).
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /Club/{clubId}/Session/Reorder:
+    post:
+      tags: [Sessions]
+      operationId: reorderSessions
+      summary: Set the display order of a club's sessions
+      x-response-observed: false
+      parameters:
+        - {$ref: '#/components/parameters/ClubId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                type: object
+                required: [sessionId, sortOrder]
+                properties:
+                  sessionId: {type: integer, format: int64}
+                  sortOrder: {type: integer}
+      responses:
+        '200':
+          description: Saved (the client ignores the body).
+        '401': {$ref: '#/components/responses/Unauthorized'}
+
+  # ---------------------------------------------------------------- Divisions
+  /division/{divisionId}/table:
+    get:
+      tags: [Divisions]
+      operationId: getDivisionTable
+      summary: League table for a division
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/DivisionId'}
+      responses:
+        '200':
+          description: Table rows in ranking order.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/DivisionTableRow'}
+  /division/{divisionId}/teams:
+    get:
+      tags: [Divisions, Teams]
+      operationId: getTeamsInDivision
+      summary: Teams in a division
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/DivisionId'}
+      responses:
+        '200':
+          description: Teams.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Team'}
+
+  # ---------------------------------------------------------------- Teams
+  /team/{teamId}/players:
+    get:
+      tags: [Teams, Players]
+      operationId: getPlayersForTeam
+      summary: Players in a team
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/TeamId'}
+      responses:
+        '200':
+          description: Players (`personId` is `0` for anonymous callers).
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/TeamPlayer'}
+  /team/{teamId}/captains:
+    get:
+      tags: [Teams, Players]
+      operationId: getCaptainsForTeam
+      summary: Captains of a team
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/TeamId'}
+      responses:
+        '200':
+          description: Captains.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/TeamPlayer'}
+  /team/{teamId}/fixtures:
+    get:
+      tags: [Teams, Fixtures]
+      operationId: getFixturesForTeam
+      summary: Fixtures of a team
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/TeamId'}
+      responses:
+        '200':
+          description: Fixtures.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Fixture'}
+  /team/players/fixture:
+    post:
+      tags: [Teams, Fixtures]
+      operationId: getPlayersForTeamFixture
+      summary: Players eligible to play for a team in a given fixture
+      description: Used to fill the match card's player pickers. Players with `isPartOfTeam` are listed first by the client.
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [teamId, fixtureId]
+              properties:
+                teamId: {type: integer, format: int64}
+                fixtureId: {type: integer, format: int64}
+      responses:
+        '200':
+          description: Eligible players, or `message` on error.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  players:
+                    type: array
+                    items: {$ref: '#/components/schemas/TeamPlayer'}
+                  message:
+                    type: string
+                    description: Present on server-side failure.
+  /team/edit:
+    post:
+      tags: [Teams]
+      operationId: editTeam
+      summary: Rename a team or change its colours
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [clubId, teamId]
+              properties:
+                clubId: {type: integer, format: int64}
+                teamId: {type: integer, format: int64}
+                teamName: {type: string}
+                foreColour: {$ref: '#/components/schemas/HexColour'}
+                backColour: {$ref: '#/components/schemas/HexColour'}
+      responses:
+        '200':
+          description: The updated team.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Team'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /team/updateplayernomination:
+    post:
+      tags: [Teams, Players]
+      operationId: updatePlayerNomination
+      summary: Nominate or de-nominate a player for a team
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [matchFormatId, clubId, teamId, personId, nominate]
+              properties:
+                matchFormatId: {type: integer, format: int64}
+                clubId: {type: integer, format: int64}
+                teamId: {type: integer, format: int64}
+                personId: {type: integer, format: int64}
+                nominate: {type: boolean, description: '`true` to nominate, `false` to remove the nomination.'}
+      responses:
+        '200':
+          description: Outcome flags.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NominationResult'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+
+  # ---------------------------------------------------------------- Players
+  /player/search:
+    post:
+      tags: [Players]
+      operationId: searchForPlayer
+      summary: Find existing players matching details or a sport attribute
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PlayerSearchRequest'}
+      responses:
+        '200':
+          description: Matches, or `error`.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PlayerSearchResult'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /player/add:
+    post:
+      tags: [Players]
+      operationId: addPlayer
+      summary: Create a player (optionally in a club)
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AddPlayerRequest'}
+      responses:
+        '200':
+          description: The new `personId` (`0` or less on failure).
+          content:
+            application/json:
+              schema: {type: integer, format: int64}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /player/addtoteam:
+    post:
+      tags: [Players, Teams]
+      operationId: addPlayerToTeams
+      summary: Add a player to one or more teams
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PlayerTeamsRequest'}
+      responses:
+        '200':
+          description: '`false` if the player is already in another team for the same match format.'
+          content:
+            application/json:
+              schema: {type: boolean}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /player/removefromteam:
+    post:
+      tags: [Players, Teams]
+      operationId: removePlayerFromTeam
+      summary: Remove a player from one or more teams
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PlayerTeamsRequest'}
+      responses:
+        '200':
+          description: '`true` on success.'
+          content:
+            application/json:
+              schema: {type: boolean}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /player/addtoclub:
+    post:
+      tags: [Players, Clubs]
+      operationId: addPlayerToClub
+      summary: Add an existing player to a club
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [personId, clubId]
+              properties:
+                personId: {type: integer, format: int64}
+                clubId: {type: integer, format: int64}
+      responses:
+        '200':
+          description: '`true` on success.'
+          content:
+            application/json:
+              schema: {type: boolean}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /player/import:
+    post:
+      tags: [Players, Clubs]
+      operationId: importPlayers
+      summary: Bulk-import players into a club
+      description: The client parses a CSV (columns Surname, First and Middle Names, Preferred Name, Date of Birth, Gender, plus a sport-attribute column) or an XLSX export (Surname, Firstname, DOB, Gender, MID) and posts the rows here.
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [players, savingClubId]
+              properties:
+                players:
+                  type: array
+                  items: {$ref: '#/components/schemas/PlayerInput'}
+                savingClubId: {type: integer, format: int64}
+      responses:
+        '200':
+          description: Import summary.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ImportPlayersResult'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /player/updatelinked:
+    post:
+      tags: [Players, Me]
+      operationId: updateLinkedPlayer
+      summary: Update the player record linked to the logged-in user
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/PlayerInput'
+                - type: object
+                  required: [personId]
+                  properties:
+                    personId: {type: integer, format: int64}
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SuccessMessage'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /player/update:
+    post:
+      tags: [Players]
+      operationId: updatePlayer
+      summary: Update a player's details on behalf of a club
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [personId, clubId]
+              properties:
+                personId: {type: integer, format: int64}
+                clubId: {type: integer, format: int64}
+                familyName: {type: string}
+                givenNames: {type: string}
+                preferredName: {type: string, nullable: true}
+                sportPlayerAttributes:
+                  type: array
+                  items: {$ref: '#/components/schemas/SportAttribute'}
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SuccessMessage'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /player/remove:
+    post:
+      tags: [Players, Clubs]
+      operationId: removePlayerFromClub
+      summary: Remove a player from a club
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [personId, clubId]
+              properties:
+                personId: {type: integer, format: int64}
+                clubId: {type: integer, format: int64}
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SuccessMessage'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /player/{personId}/clubs:
+    get:
+      tags: [Players]
+      operationId: getClubNamesForPlayer
+      summary: Names of the clubs a player belongs to
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/PersonId'}
+      responses:
+        '200':
+          description: Club names.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {type: string}
+                example: [Tongham Badminton Club]
+  /player/{clubId}/{personId}/teamsPlayed:
+    get:
+      tags: [Players, Statistics]
+      operationId: getTeamStatsForPlayer
+      summary: Teams a player is in / has played for, within a club
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/ClubId'}
+        - {$ref: '#/components/parameters/PersonId'}
+      responses:
+        '200':
+          description: One row per team; a single row with null team fields when the player has none.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/PlayerTeamStat'}
+  /player/{clubId}/{personId}/results:
+    get:
+      tags: [Players, Statistics]
+      operationId: getResultsForPlayer
+      summary: A player's match results while playing for a club
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/ClubId'}
+        - {$ref: '#/components/parameters/PersonId'}
+      responses:
+        '200':
+          description: Results.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/PlayerResult'}
+  /players/{clubId}/{personId}:
+    get:
+      tags: [Players]
+      operationId: loadPlayer
+      summary: Full player record (for club officers editing a player)
+      x-response-observed: false
+      parameters:
+        - {$ref: '#/components/parameters/ClubId'}
+        - {$ref: '#/components/parameters/PersonId'}
+      responses:
+        '200':
+          description: Player.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PlayerDetail'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+
+  # ---------------------------------------------------------------- Fixtures
+  /fixture/{fixtureId}:
+    get:
+      tags: [Fixtures]
+      operationId: getFixture
+      summary: Get a fixture
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/FixtureId'}
+      responses:
+        '200':
+          description: Fixture, including `leagueColourScheme`, `playersPerTeam` and `playerDescriptions` (null or 0 in list endpoints).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Fixture'}
+        '204':
+          description: No fixture with this id.
+  /fixture/result/{fixtureId}:
+    get:
+      tags: [Fixtures]
+      operationId: getFixtureResult
+      summary: Stored match card (players and set scores) for a fixture
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/FixtureId'}
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FixtureResult'}
+  /fixture/add:
+    post:
+      tags: [Fixtures]
+      operationId: addFixture
+      summary: Create a fixture
+      description: The client does not log the user out on a 401 from this endpoint.
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AddFixtureRequest'}
+      responses:
+        '200':
+          description: Result; success when `isNew` is true and `fixtureId` > 0.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AddFixtureResult'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /fixture/update:
+    post:
+      tags: [Fixtures]
+      operationId: updateFixture
+      summary: Change a fixture's venue, date/time or attributes
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UpdateFixtureRequest'}
+      responses:
+        '200':
+          description: '`true` on success.'
+          content:
+            application/json:
+              schema: {type: boolean}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /fixture/import:
+    post:
+      tags: [Fixtures]
+      operationId: importFixtures
+      summary: Bulk-import fixtures from a parsed CSV
+      description: The client parses a CSV with columns League, Division, Home Club, Home Team, Away Club, Away Team, Venue, Date, Time and an optional sport-attribute column (e.g. "Number of courts").
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fixtures, savingClubId]
+              properties:
+                fixtures:
+                  type: array
+                  items: {$ref: '#/components/schemas/ImportFixture'}
+                savingClubId: {type: integer, format: int64}
+      responses:
+        '200':
+          description: Import summary.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ImportFixturesResult'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /fixture/sets:
+    post:
+      tags: [Fixtures]
+      operationId: generateSets
+      summary: Build the match sets (rubbers) from the selected players
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [FixtureId, Players]
+              properties:
+                FixtureId: {type: integer, format: int64}
+                Players: {$ref: '#/components/schemas/TeamPlayerLineups'}
+                MatchSets:
+                  type: array
+                  items: {$ref: '#/components/schemas/MatchSet'}
+      responses:
+        '200':
+          description: Generated sets, or `error`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sets:
+                    type: array
+                    items: {$ref: '#/components/schemas/MatchSet'}
+                  error: {type: string, nullable: true}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /fixture/result:
+    post:
+      tags: [Fixtures]
+      operationId: saveFixture
+      summary: Save the match card (players and scores) for a fixture
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SaveFixtureResultRequest'}
+      responses:
+        '200':
+          description: Saved card state.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SaveFixtureResultResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /fixture/confirm:
+    post:
+      tags: [Fixtures]
+      operationId: confirmFixture
+      summary: Confirm the score entered by the other team
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [FixtureId]
+              properties:
+                FixtureId: {type: integer, format: int64}
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SuccessMessage'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /fixture/validateplayers:
+    post:
+      tags: [Fixtures]
+      operationId: validatePlayers
+      summary: Check that the selected players are eligible for the fixture
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [FixtureId, Players]
+              properties:
+                FixtureId: {type: integer, format: int64}
+                Players: {$ref: '#/components/schemas/TeamPlayerLineups'}
+      responses:
+        '200':
+          description: Empty / absent `error` means every player is eligible.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: {type: string, nullable: true}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /fixture/concede:
+    post:
+      tags: [Fixtures]
+      operationId: fixtureConceded
+      summary: Record that a team concedes the fixture
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [FixtureId, ConcedingTeamId]
+              properties:
+                FixtureId: {type: integer, format: int64}
+                ConcedingTeamId: {type: integer, format: int64}
+      responses:
+        '200':
+          description: Resulting card state; success when `cardHasResult` is true.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SaveFixtureResultResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /matchcard/{matchFormatId}:
+    get:
+      tags: [Fixtures]
+      operationId: getMatchCardDefinition
+      summary: Blank match card template for a match format
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/MatchFormatId'}
+      responses:
+        '200':
+          description: Match card definition with placeholder players (e.g. `O1`, `O2`).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MatchCard'}
+
+  # ---------------------------------------------------------------- Statistics
+  /Fixture/Stats/{matchFormatId}:
+    get:
+      tags: [Statistics]
+      operationId: getBestPlayers
+      summary: Player and pair rankings for a match format
+      description: Despite the path, the parameter is a match format id, not a fixture id.
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/MatchFormatId'}
+      responses:
+        '200':
+          description: Rankings.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PlayerStatistics'}
+
+  # ---------------------------------------------------------------- Venues
+  /venue:
+    get:
+      tags: [Venues]
+      operationId: getAllVenues
+      summary: List all venues
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      responses:
+        '200':
+          description: Venues.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Venue'}
+  /venue/create:
+    post:
+      tags: [Venues]
+      operationId: addVenue
+      summary: Create a venue
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [Name, Address, Postcode]
+              properties:
+                Name: {type: string}
+                Address: {type: string}
+                Notes: {type: string}
+                Map: {type: string, format: uri, description: Map link (e.g. Google Maps short URL).}
+                Postcode: {type: string}
+      responses:
+        '200':
+          description: The created venue (`id` > 0 on success).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Venue'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+
+  # ---------------------------------------------------------------- Notes
+  /notes/{entityType}/{entityId}:
+    get:
+      tags: [Notes]
+      operationId: getNews
+      summary: Current news items for a league or club
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      parameters:
+        - {$ref: '#/components/parameters/NoteEntityType'}
+        - name: entityId
+          in: path
+          required: true
+          description: League id or club id, according to `entityType`.
+          schema: {type: integer, format: int64}
+      responses:
+        '200':
+          description: News items.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Note'}
+        '404':
+          description: Unknown `entityType`.
+  /notes:
+    post:
+      tags: [Notes]
+      operationId: addNews
+      summary: Add a news item to a league or club
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AddNoteRequest'}
+      responses:
+        '200':
+          description: New note id (> 0 on success).
+          content:
+            application/json:
+              schema: {type: integer, format: int64}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+
+  # ---------------------------------------------------------------- Messages
+  /unreadmessagecount/user:
+    get:
+      tags: [Messages, Me]
+      operationId: getUnreadMessageCount
+      summary: Number of unread messages for the user
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: true
+      responses:
+        '200':
+          description: Count (`0` when anonymous).
+          content:
+            application/json:
+              schema: {type: integer}
+  /messages/user:
+    get:
+      tags: [Messages]
+      operationId: getMessages
+      summary: Inbox
+      x-response-observed: false
+      responses:
+        '200':
+          description: Received messages.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Message'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /deletedmessages/user:
+    get:
+      tags: [Messages]
+      operationId: getDeletedMessages
+      summary: Deleted messages
+      x-response-observed: false
+      responses:
+        '200':
+          description: Deleted messages.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Message'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /sentmessages/user:
+    get:
+      tags: [Messages]
+      operationId: getSentMessages
+      summary: Sent messages
+      x-response-observed: false
+      responses:
+        '200':
+          description: Sent messages.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Message'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /receivedmessage/{messageId}:
+    get:
+      tags: [Messages]
+      operationId: getReceivedMessage
+      summary: A received message and its conversation thread
+      x-response-observed: false
+      parameters:
+        - {$ref: '#/components/parameters/MessageId'}
+      responses:
+        '200':
+          description: Messages in the thread.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Message'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /sentmessage/{messageId}:
+    get:
+      tags: [Messages]
+      operationId: getSentMessage
+      summary: A sent message and its conversation thread
+      x-response-observed: false
+      parameters:
+        - {$ref: '#/components/parameters/MessageId'}
+      responses:
+        '200':
+          description: Messages in the thread.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Message'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /message/markasread:
+    post:
+      tags: [Messages]
+      operationId: markAsRead
+      summary: Mark a message as read
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MessageReference'}
+      responses:
+        '200':
+          description: The read timestamp.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LocalDateTime'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /message/deletemessage:
+    post:
+      tags: [Messages]
+      operationId: markAsDeleted
+      summary: Delete (archive) a message
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MessageReference'}
+      responses:
+        '200':
+          description: Deletion and read timestamps.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: {$ref: '#/components/schemas/LocalDateTime'}
+                  read:
+                    type: string
+                    allOf: [{$ref: '#/components/schemas/LocalDateTime'}]
+                    nullable: true
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /message/add:
+    post:
+      tags: [Messages]
+      operationId: addMessage
+      summary: Send a message to a user (e.g. a club or league officer)
+      description: |
+        Logged-in users send directly. Anonymous visitors provide their email
+        address in `messageSender`; the server then emails a verification code
+        and the message is only delivered after `POST /message/verify`.
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AddMessageRequest'}
+      responses:
+        '200':
+          description: New message id (> 0 on success; `0` or less if, e.g., the sender email is invalid).
+          content:
+            application/json:
+              schema: {type: integer, format: int64}
+  /message/verify:
+    post:
+      tags: [Messages]
+      operationId: verifyMessage
+      summary: Release an anonymous message with the emailed verification code
+      security: []
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [messageId, verificationCode]
+              properties:
+                messageId: {type: integer, format: int64, description: Id returned by `POST /message/add`.}
+                messageRecipient: {type: string, description: Recipient display name.}
+                messageSender: {type: string, format: email}
+                verificationCode: {type: string}
+      responses:
+        '200':
+          description: '`true` if the code matched and the message was sent.'
+          content:
+            application/json:
+              schema: {type: boolean}
+  /message/addfixture:
+    post:
+      tags: [Messages, Fixtures]
+      operationId: addFixtureMessage
+      summary: Send a message about a fixture (e.g. to challenge a score)
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fixtureId, messageContent]
+              properties:
+                fixtureId: {type: integer, format: int64}
+                messageContent: {type: string}
+      responses:
+        '200':
+          description: Message id; `-1` on failure.
+          content:
+            application/json:
+              schema: {type: integer, format: int64}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /message/reply:
+    post:
+      tags: [Messages]
+      operationId: addReplyMessage
+      summary: Reply within a message thread
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [messageContent, groupMessageId]
+              properties:
+                messageContent: {type: string}
+                groupMessageId:
+                  type: integer
+                  format: int64
+                  description: The thread's `groupMessageId`, or the original message `id` if it has none.
+      responses:
+        '200':
+          description: New message id (> 0 on success).
+          content:
+            application/json:
+              schema: {type: integer, format: int64}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+
+  # ---------------------------------------------------------------- Favourites
+  /favourites:
+    get:
+      tags: [Favourites]
+      operationId: getFavourites
+      summary: The user's bookmarked pages
+      description: Returns an empty list for anonymous callers; the item shape is inferred from the client.
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: false
+      responses:
+        '200':
+          description: Favourites (empty when anonymous).
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Favourite'}
+  /favourites/create:
+    post:
+      tags: [Favourites]
+      operationId: addFavourite
+      summary: Bookmark a page
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [Route, Description]
+              properties:
+                Route: {type: string, description: 'Client route, e.g. `/league/1/home`.'}
+                Description: {type: string}
+      responses:
+        '200':
+          description: Created (the client ignores the body and reloads the list).
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /favourites/delete/{favouriteId}:
+    post:
+      tags: [Favourites]
+      operationId: deleteFavourite
+      summary: Remove a bookmark
+      x-response-observed: false
+      parameters:
+        - name: favouriteId
+          in: path
+          required: true
+          schema: {type: integer, format: int64}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                FavouriteId: {type: integer, format: int64, description: Same value as the path parameter.}
+      responses:
+        '200':
+          description: Deleted.
+        '401': {$ref: '#/components/responses/Unauthorized'}
+
+  # ---------------------------------------------------------------- Calendar
+  /calendar/team/{teamId}:
+    get:
+      tags: [Calendar]
+      operationId: getCalendarForTeam
+      summary: Calendar subscription URL for a team's fixtures
+      x-response-observed: false
+      parameters:
+        - {$ref: '#/components/parameters/TeamId'}
+      responses:
+        '200':
+          description: Calendar feed URL.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CalendarFeed'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /calendar/club/{clubId}:
+    get:
+      tags: [Calendar]
+      operationId: getCalendarForClub
+      summary: Calendar subscription URL for a club's fixtures
+      x-response-observed: false
+      parameters:
+        - {$ref: '#/components/parameters/ClubId'}
+      responses:
+        '200':
+          description: Calendar feed URL.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CalendarFeed'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /calendar/user:
+    get:
+      tags: [Calendar, Me]
+      operationId: getCalendarForUser
+      summary: Calendar subscription URL for the user's fixtures
+      x-response-observed: false
+      responses:
+        '200':
+          description: Calendar feed URL.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CalendarFeed'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+
+  # ---------------------------------------------------------------- Invites
+  /invite/validity:
+    post:
+      tags: [Invites]
+      operationId: validateInvite
+      summary: Check whether a player can be invited to create a user account
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [emailAddress, personId]
+              properties:
+                emailAddress: {type: string, format: email}
+                personId: {type: integer, format: int64}
+      responses:
+        '200':
+          description: '`false` if the email is invalid or a user or invite already exists for the person or email.'
+          content:
+            application/json:
+              schema: {type: boolean}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /roles/club/{clubId}:
+    get:
+      tags: [Invites]
+      operationId: getPossibleClubRoles
+      summary: Club officer role ids the caller may grant in an invite
+      x-response-observed: false
+      parameters:
+        - {$ref: '#/components/parameters/ClubId'}
+      responses:
+        '200':
+          description: Role ids (see "Roles" in the API description).
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/RoleId'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /invite/send:
+    post:
+      tags: [Invites]
+      operationId: sendInvite
+      summary: Email an invitation to a player, optionally granting roles
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SendInviteRequest'}
+      responses:
+        '200':
+          description: '`true` if the invitation was sent.'
+          content:
+            application/json:
+              schema: {type: boolean}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /invite/find/{inviteLink}:
+    get:
+      tags: [Invites]
+      operationId: findInvite
+      summary: Check whether an invitation link is valid
+      security: []
+      x-response-observed: true
+      parameters:
+        - name: inviteLink
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: '`true` if the invitation exists and is still open.'
+          content:
+            application/json:
+              schema: {type: boolean}
+        '400': {$ref: '#/components/responses/ValidationError'}
+  /invite/accept:
+    post:
+      tags: [Invites]
+      operationId: acceptInvite
+      summary: Accept an invitation and create the user account
+      security: []
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [inviteLink, emailAddress, password, confirmPassword, memorableCode]
+              properties:
+                inviteLink: {type: string, format: uuid}
+                emailAddress: {type: string, format: email, description: Must match the invited address.}
+                password: {$ref: '#/components/schemas/Password'}
+                confirmPassword: {$ref: '#/components/schemas/Password'}
+                memorableCode: {$ref: '#/components/schemas/MemorableCode'}
+      responses:
+        '200':
+          description: '`true` on success; the user can then log in.'
+          content:
+            application/json:
+              schema: {type: boolean}
+
+  # ---------------------------------------------------------------- Admin
+  /admin/pendingapprovals:
+    get:
+      tags: [Admin]
+      operationId: getApprovals
+      summary: Role requests awaiting site-admin approval
+      description: Returns an empty list for anonymous callers.
+      security: [{}, {bearerAuth: []}]
+      x-response-observed: false
+      responses:
+        '200':
+          description: Pending approvals.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/PendingApproval'}
+  /admin/approveall:
+    post:
+      tags: [Admin]
+      operationId: approveAll
+      summary: Approve every pending role request
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [adminPassword]
+              properties:
+                adminPassword: {type: string, format: password}
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApprovalResult'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /admin/approve:
+    post:
+      tags: [Admin]
+      operationId: approve
+      summary: Approve a single pending role request
+      x-response-observed: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [adminPassword, roleType, id]
+              properties:
+                adminPassword: {type: string, format: password}
+                roleType: {type: string, description: '`roleType` from the pending approval.'}
+                id: {type: integer, format: int64, description: '`id` from the pending approval.'}
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApprovalResult'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Token from `POST /user/login` (`token`). The web client keeps it in the `jwtToken` cookie.
+
+  parameters:
+    SportId:
+      name: sportId
+      in: path
+      required: true
+      schema: {type: integer, format: int64, example: 1}
+    LeagueId:
+      name: leagueId
+      in: path
+      required: true
+      schema: {type: integer, format: int64, example: 1}
+    ClubId:
+      name: clubId
+      in: path
+      required: true
+      schema: {type: integer, format: int64, example: 18}
+    TeamId:
+      name: teamId
+      in: path
+      required: true
+      schema: {type: integer, format: int64, example: 57}
+    DivisionId:
+      name: divisionId
+      in: path
+      required: true
+      schema: {type: integer, format: int64, example: 40}
+    FixtureId:
+      name: fixtureId
+      in: path
+      required: true
+      schema: {type: integer, format: int64, example: 673}
+    MatchFormatId:
+      name: matchFormatId
+      in: path
+      required: true
+      schema: {type: integer, format: int64, example: 26}
+    VenueId:
+      name: venueId
+      in: path
+      required: true
+      schema: {type: integer, format: int64, example: 5}
+    PersonId:
+      name: personId
+      in: path
+      required: true
+      schema: {type: integer, format: int64, example: 378}
+    MessageId:
+      name: messageId
+      in: path
+      required: true
+      schema: {type: integer, format: int64}
+    SearchTerm:
+      name: name
+      in: path
+      required: true
+      description: Free-text name fragment (the client HTML-sanitizes it before use).
+      schema: {type: string, example: Tongham}
+    NoteEntityType:
+      name: entityType
+      in: path
+      required: true
+      schema:
+        type: string
+        enum: [league, club]
+
+  responses:
+    Unauthorized:
+      description: |
+        Missing/invalid token (`application/problem+json`), or valid token
+        without permission (`application/json` body with `deniedAccess: true`).
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/ProblemDetails'}
+        application/json:
+          schema: {$ref: '#/components/schemas/AccessDenied'}
+    Unconfirmed:
+      description: The account has not been confirmed; the client redirects to the confirmation page.
+    ValidationError:
+      description: Request failed model validation.
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/ValidationProblemDetails'}
+    NotFoundAsServerError:
+      description: Returned (with an empty body) when the id does not exist.
+
+  schemas:
+    # ------------------------------------------------ primitives
+    LocalDateTime:
+      type: string
+      description: ISO 8601 date-time without UTC offset (UK local time).
+      pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?$'
+      example: '2026-09-02T19:30:00'
+    HexColour:
+      type: string
+      pattern: '^#[0-9a-fA-F]{6}$'
+      example: '#253e9f'
+    Password:
+      type: string
+      format: password
+      minLength: 12
+      description: The client enforces a minimum length of 12 characters.
+    MemorableCode:
+      type: string
+      minLength: 6
+      maxLength: 16
+      description: Account-recovery code chosen by the user.
+    RoleId:
+      type: integer
+      description: '1 Chair, 2 General Secretary, 3 Match Secretary, 4 Treasurer, 5 Web Admin, 6 Ex-Officio (team roles: 1 Captain).'
+      enum: [1, 2, 3, 4, 5, 6]
+    Gender:
+      type: string
+      description: One of `Male`, `Female`, `NonBinary`, `NotSpecified`, or free text for a custom value.
+      example: NotSpecified
+
+    # ------------------------------------------------ errors / generic results
+    ProblemDetails:
+      type: object
+      description: RFC 9457 problem details (ASP.NET Core).
+      properties:
+        type: {type: string, example: 'https://tools.ietf.org/html/rfc9110#section-15.5.2'}
+        title: {type: string, example: Unauthorized}
+        status: {type: integer, example: 401}
+        detail: {type: string}
+        traceId: {type: string}
+    ValidationProblemDetails:
+      allOf:
+        - $ref: '#/components/schemas/ProblemDetails'
+        - type: object
+          properties:
+            errors:
+              type: object
+              description: Field name to error messages.
+              additionalProperties:
+                type: array
+                items: {type: string}
+              example:
+                familyName: [The familyName field is required.]
+    AccessDenied:
+      type: object
+      properties:
+        deniedAccess: {type: boolean, example: true}
+    SuccessMessage:
+      type: object
+      properties:
+        success: {type: boolean}
+        message: {type: string, nullable: true, description: Human-readable failure reason.}
+
+    # ------------------------------------------------ about / sports / search
+    AboutStats:
+      type: object
+      properties:
+        leagues: {type: integer, example: 1}
+        clubs: {type: integer, example: 29}
+        players: {type: integer, example: 756}
+    Sport:
+      type: object
+      properties:
+        sportId: {type: integer, format: int64, example: 1}
+        name: {type: string, example: Badminton}
+    SportAttribute:
+      type: object
+      description: A sport-specific attribute definition, or a value for a player/fixture.
+      required: [attributeId]
+      properties:
+        attributeId: {type: integer, format: int64, example: 1}
+        attributeName: {type: string, example: Number of courts}
+        attributeValue: {type: string, nullable: true, example: '2'}
+    SearchResult:
+      type: object
+      properties:
+        display: {type: string, example: Tongham Badminton Club}
+        link: {type: string, description: Client route., example: club/18/home}
+        icon: {type: string, description: Bootstrap Icons class., example: bi-shield-fill}
+
+    # ------------------------------------------------ leagues / clubs
+    ColourScheme:
+      type: object
+      properties:
+        customColourSchemeId: {type: integer, format: int64}
+        headerBackColour: {$ref: '#/components/schemas/HexColour'}
+        headerTextColour: {$ref: '#/components/schemas/HexColour'}
+        headerBorderColour: {$ref: '#/components/schemas/HexColour'}
+        menuBackColour: {$ref: '#/components/schemas/HexColour'}
+        menuTextColour: {$ref: '#/components/schemas/HexColour'}
+        menuSelectedColour: {$ref: '#/components/schemas/HexColour'}
+        buttonBackColour: {$ref: '#/components/schemas/HexColour'}
+        buttonTextColour: {$ref: '#/components/schemas/HexColour'}
+        bodyBackColour: {$ref: '#/components/schemas/HexColour'}
+        bodyTextColour: {$ref: '#/components/schemas/HexColour'}
+    League:
+      type: object
+      properties:
+        leagueId: {type: integer, format: int64, example: 1}
+        shortName: {type: string, example: ACDBL}
+        logo: {type: string, nullable: true}
+        name: {type: string, example: Aldershot and Camberley District Badminton League}
+        nameWithoutSport: {type: string}
+        description: {type: string, nullable: true, description: HTML.}
+        userCanAddNote: {type: boolean}
+        userIsMember: {type: boolean}
+        newNotesCount: {type: integer}
+        colourScheme: {$ref: '#/components/schemas/ColourScheme'}
+    LeagueSeason:
+      type: object
+      properties:
+        leagueSeasonId: {type: integer, format: int64}
+        friendlyName: {type: string, example: 2024-25}
+    MatchFormat:
+      type: object
+      properties:
+        matchFormatId: {type: integer, format: int64, example: 26}
+        leagueId: {type: integer, format: int64}
+        name: {type: string, example: Open 6}
+        scorecard:
+          type: string
+          description: Always null in observed data; actual type unknown.
+          nullable: true
+        foreColour: {$ref: '#/components/schemas/HexColour'}
+        backColour: {$ref: '#/components/schemas/HexColour'}
+    Officer:
+      type: object
+      properties:
+        userId: {type: integer, format: int64, description: Recipient id for `POST /message/add`.}
+        roleId: {$ref: '#/components/schemas/RoleId'}
+        playerName: {type: string}
+        acceptPublicMessages: {type: boolean}
+    Club:
+      type: object
+      properties:
+        clubId: {type: integer, format: int64, example: 18}
+        name: {type: string, example: Tongham Badminton Club}
+        shortName: {type: string, nullable: true, example: Tongham}
+        description: {type: string, description: HTML.}
+        website: {type: string}
+        newNotesCount: {type: integer}
+        userCanAddFixture: {type: boolean}
+        userCanAddPlayer: {type: boolean}
+        userCanExportFixture: {type: boolean}
+        userCanAddNote: {type: boolean}
+        userIsMember: {type: boolean}
+        colourScheme: {$ref: '#/components/schemas/ColourScheme'}
+        basedIn: {type: string, nullable: true, example: 'based in Aldershot, playing on Wednesdays'}
+    EditLeagueRequest:
+      type: object
+      required: [leagueId]
+      properties:
+        leagueId: {type: integer, format: int64}
+        leagueName: {type: string}
+        leagueShortName: {type: string}
+        description: {type: string, description: HTML.}
+        colourScheme: {$ref: '#/components/schemas/ColourScheme'}
+    EditClubRequest:
+      type: object
+      required: [clubId]
+      properties:
+        clubId: {type: integer, format: int64}
+        clubName: {type: string}
+        clubShortName: {type: string}
+        clubWebsite: {type: string}
+        description: {type: string, description: HTML.}
+        colourScheme: {$ref: '#/components/schemas/ColourScheme'}
+
+    # ------------------------------------------------ divisions / teams
+    Division:
+      type: object
+      properties:
+        divisionId: {type: integer, format: int64, example: 40}
+        name: {type: string, example: Division 3}
+        matchFormatId: {type: integer, format: int64}
+        matchFormatName: {type: string, example: Open 6}
+        matchFormatShortName: {type: string, example: O6}
+        ranking: {type: integer, description: Division order within the format (1 = top).}
+        leagueId: {type: integer, format: int64}
+        leagueName: {type: string, example: ACDBL}
+        sportId: {type: integer, format: int64}
+        junior: {type: boolean}
+    ClubDivision:
+      allOf:
+        - $ref: '#/components/schemas/Division'
+        - type: object
+          properties:
+            clubIsInDivision: {type: boolean}
+    DivisionClub:
+      type: object
+      properties:
+        matchFormatId: {type: integer, format: int64}
+        divisionId: {type: integer, format: int64}
+        clubId: {type: integer, format: int64}
+        clubName: {type: string}
+    DivisionTableRow:
+      type: object
+      properties:
+        clubName: {type: string}
+        teamName: {type: string}
+        teamId: {type: integer, format: int64}
+        played: {type: integer}
+        won: {type: integer}
+        lost: {type: integer}
+        drawn: {type: integer}
+        gamePointsFor: {type: integer}
+        gamePointsAgainst: {type: integer}
+        matchPointsFor: {type: number}
+        matchPointsAgainst: {type: number}
+    Team:
+      type: object
+      properties:
+        teamId: {type: integer, format: int64, example: 57}
+        name: {type: string, example: Open 6A}
+        foreColour: {$ref: '#/components/schemas/HexColour'}
+        backColour: {$ref: '#/components/schemas/HexColour'}
+        matchFormatId: {type: integer, format: int64}
+        divisionId: {type: integer, format: int64}
+        divisionName: {type: string}
+        clubId: {type: integer, format: int64}
+        clubName: {type: string, nullable: true, description: 'Null in `/Club/{clubId}/Teams`.'}
+        clubShortName: {type: string, nullable: true}
+        leagueShortName: {type: string, nullable: true}
+        ranking: {type: integer}
+    NominationResult:
+      type: object
+      properties:
+        updated: {type: boolean}
+        alreadyNominated: {type: boolean, description: Player is nominated for another team.}
+        playerExistsInTeam: {type: boolean}
+        candenominate: {type: boolean, description: '`false` if the player has already played for this team this season.'}
+
+    # ------------------------------------------------ players
+    PersonName:
+      type: object
+      properties:
+        personId:
+          type: integer
+          format: int64
+          description: '`0` for anonymous callers in most listings; `-1` is used by the client for "No Player".'
+        familyName: {type: string}
+        givenNames: {type: string, nullable: true}
+        preferredName: {type: string, nullable: true}
+    Player:
+      allOf:
+        - $ref: '#/components/schemas/PersonName'
+        - type: object
+          properties:
+            editLink: {type: string, nullable: true}
+            statsLink: {type: string, nullable: true, example: /club/18/stats/398}
+            matchedOnAttribute: {type: boolean, description: Search hit on a sport attribute (e.g. BE Number).}
+            matchedAttributeName: {type: string, nullable: true}
+            matchedOnDetails: {type: boolean, description: Search hit on name / date of birth.}
+            sportPlayerAttributes:
+              type: array
+              nullable: true
+              items: {$ref: '#/components/schemas/SportAttribute'}
+            partOfRequestedClub: {type: boolean}
+            clubNames:
+              type: array
+              nullable: true
+              items: {type: string}
+            clubIds:
+              type: array
+              nullable: true
+              items: {type: integer, format: int64}
+    TeamPlayer:
+      allOf:
+        - $ref: '#/components/schemas/Player'
+        - type: object
+          properties:
+            isPartOfTeam: {type: boolean}
+            nominated: {type: boolean}
+            teamId: {type: integer, format: int64}
+            clubId: {type: integer, format: int64}
+            validPlayerIndexes:
+              type: array
+              description: Match-card positions this player may occupy.
+              items: {type: integer}
+            invalidOrMissing: {type: boolean}
+            comment: {type: string, nullable: true}
+    TeamPlayerLineups:
+      type: array
+      description: Two arrays (home team, away team) of selected players in match-card order.
+      minItems: 2
+      maxItems: 2
+      items:
+        type: array
+        items: {$ref: '#/components/schemas/TeamPlayer'}
+    PlayerDetail:
+      allOf:
+        - $ref: '#/components/schemas/Player'
+        - type: object
+          properties:
+            dateOfBirth:
+              type: string
+              allOf: [{$ref: '#/components/schemas/LocalDateTime'}]
+              nullable: true
+            gender: {$ref: '#/components/schemas/Gender'}
+    PlayerInput:
+      type: object
+      required: [familyName, givenNames, sportPlayerAttributes]
+      properties:
+        familyName: {type: string}
+        givenNames: {type: string}
+        preferredName: {type: string, nullable: true}
+        dateOfBirth: {type: string, nullable: true, description: Date of birth (ISO 8601).}
+        gender: {$ref: '#/components/schemas/Gender'}
+        sportPlayerAttributes:
+          type: array
+          items: {$ref: '#/components/schemas/SportAttribute'}
+    AddPlayerRequest:
+      allOf:
+        - $ref: '#/components/schemas/PlayerInput'
+        - type: object
+          properties:
+            clubId:
+              type: integer
+              format: int64
+              nullable: true
+              description: Club to add the player to; null when a user creates their own player record.
+    PlayerSearchRequest:
+      type: object
+      required: [familyName, givenNames, sportPlayerAttributes]
+      properties:
+        familyName: {type: string}
+        givenNames: {type: string}
+        preferredName: {type: string, nullable: true}
+        sportPlayerAttributes:
+          type: array
+          items: {$ref: '#/components/schemas/SportAttribute'}
+        clubIdSource:
+          type: integer
+          format: int64
+          description: Club performing the search (`0` when searching for the user's own record).
+    PlayerSearchResult:
+      type: object
+      properties:
+        players:
+          type: array
+          items: {$ref: '#/components/schemas/Player'}
+        error: {type: string, nullable: true}
+    PlayerTeamsRequest:
+      type: object
+      required: [personId, teams]
+      properties:
+        personId: {type: integer, format: int64}
+        teams:
+          type: array
+          items:
+            type: object
+            required: [teamId, matchFormatId, clubId]
+            properties:
+              teamId: {type: integer, format: int64}
+              matchFormatId: {type: integer, format: int64}
+              clubId: {type: integer, format: int64}
+    ImportPlayersResult:
+      type: object
+      properties:
+        numberOfPlayersAddedToClub: {type: integer}
+        ignoredPlayers:
+          type: array
+          items: {type: string}
+        erroredPlayers:
+          type: array
+          items: {type: string}
+    PlayerTeamStat:
+      type: object
+      properties:
+        playerName: {type: string, example: D. Costelloe}
+        clubName: {type: string, nullable: true}
+        teamId: {type: integer, format: int64}
+        teamName: {type: string, nullable: true}
+        nominated: {type: boolean}
+    PlayerResult:
+      type: object
+      properties:
+        playedForId: {type: integer, format: int64, description: Team id.}
+        playedFor: {type: string, example: Tongham Open 6B}
+        playedAgainst: {type: string}
+        divisionName: {type: string}
+        fixtureLink: {type: string, example: /club/18/fixture/312}
+        fixtureDate: {$ref: '#/components/schemas/LocalDateTime'}
+        setsWon: {type: integer}
+        gamePointsWon: {type: integer}
+        gamePointsLost: {type: integer}
+    PlayerStat:
+      type: object
+      properties:
+        ignore: {type: boolean}
+        personId: {type: integer, format: int64}
+        personName: {type: string, nullable: true}
+        matchFormatId: {type: integer, format: int64}
+        divisionId: {type: integer, format: int64}
+        divisionName: {type: string}
+        teamId: {type: integer, format: int64}
+        teamName: {type: string}
+        matchesPossible: {type: integer}
+        matchesWon: {type: integer}
+        matchesPlayed: {type: integer}
+        gamesPlayed: {type: integer}
+        gamesWon: {type: integer}
+        gamesLost: {type: integer}
+        setsWon: {type: integer}
+        setsLost: {type: integer}
+        setsDrawn: {type: integer}
+        setsPlayed: {type: integer}
+        percentage: {type: number}
+        percentageFormatted: {type: string}
+        pointsWon: {type: integer}
+        pointsLost: {type: integer}
+        ranking: {type: integer, nullable: true, description: Null when the player is unranked (too few matches).}
+    PairStat:
+      allOf:
+        - $ref: '#/components/schemas/PlayerStat'
+        - type: object
+          properties:
+            pairId: {type: string, description: '`<personId>-<personId>`.', example: 44-75}
+            pairName: {type: string, example: S. Day & L. Thompson}
+    PlayerStatistics:
+      type: object
+      properties:
+        players:
+          type: array
+          items: {$ref: '#/components/schemas/PlayerStat'}
+        pairs:
+          type: array
+          items: {$ref: '#/components/schemas/PairStat'}
+
+    # ------------------------------------------------ venues / sessions
+    Venue:
+      type: object
+      properties:
+        id: {type: integer, format: int64, example: 5}
+        name: {type: string, example: Aldershot Garrison Sports Centre}
+        address: {type: string, nullable: true}
+        notes: {type: string, nullable: true}
+        map: {type: string, nullable: true, description: Map URL.}
+        postcode: {type: string, nullable: true}
+        town: {type: string, nullable: true}
+    ClubSession:
+      type: object
+      properties:
+        id: {type: integer, format: int64}
+        clubId: {type: integer, format: int64, nullable: true}
+        clubName: {type: string, nullable: true}
+        clubShortName: {type: string, nullable: true}
+        sessionName: {type: string, example: Club Night}
+        sessionTime: {type: string, example: '19:30'}
+        numberOfCourts: {type: number}
+        formattedCourts: {type: string, nullable: true, example: 2 courts}
+        primaryMatchSession: {type: boolean}
+        isTraining: {type: boolean}
+        venueId: {type: integer, format: int64}
+        venueName: {type: string, nullable: true}
+        venueAddress: {type: string, nullable: true}
+        venuePostcode: {type: string, nullable: true}
+        venueNotes: {type: string, nullable: true}
+        venueTown: {type: string, nullable: true}
+        mapUrl: {type: string, nullable: true}
+        sortOrder: {type: integer}
+        dayOfWeek:
+          type: string
+          nullable: true
+          enum: [Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday, null]
+    ClubSessionInput:
+      type: object
+      required: [sessionName, venueId, dayOfWeek, sessionTime]
+      properties:
+        id: {type: integer, format: int64, description: Required for edits; omitted or 0 for create.}
+        clubId: {type: integer, format: int64}
+        sessionName: {type: string}
+        sessionTime: {type: string, example: '19:30'}
+        dayOfWeek:
+          type: string
+          enum: [Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday]
+        venueId: {type: integer, format: int64}
+        numberOfCourts: {type: number}
+        isTraining: {type: boolean}
+        primaryMatchSession: {type: boolean}
+        sortOrder: {type: integer}
+
+    # ------------------------------------------------ fixtures
+    Fixture:
+      type: object
+      properties:
+        fixtureId: {type: integer, format: int64, example: 673}
+        homeTeamId: {type: integer, format: int64}
+        homeTeamRanking: {type: integer}
+        homeTeamName: {type: string, example: Open 6C}
+        homeTeamPoints: {type: number, description: Division points awarded.}
+        homeForeColour: {$ref: '#/components/schemas/HexColour'}
+        homeBackColour: {$ref: '#/components/schemas/HexColour'}
+        homeClubId: {type: integer, format: int64}
+        homeClubName: {type: string}
+        homeClubShortName: {type: string}
+        awayTeamId: {type: integer, format: int64}
+        awayTeamRanking: {type: integer}
+        awayTeamName: {type: string}
+        awayTeamPoints: {type: number}
+        awayForeColour: {$ref: '#/components/schemas/HexColour'}
+        awayBackColour: {$ref: '#/components/schemas/HexColour'}
+        awayClubId: {type: integer, format: int64}
+        awayClubName: {type: string}
+        awayClubShortName: {type: string}
+        divisionId: {type: integer, format: int64}
+        divisionName: {type: string}
+        divisionShortName: {type: string}
+        matchFormatId: {type: integer, format: int64}
+        matchFormatName: {type: string}
+        matchFormatShortName: {type: string}
+        junior: {type: boolean}
+        matchFormatForeColour: {type: string, nullable: true}
+        matchFormatBackColour: {type: string, nullable: true}
+        playersPerTeam: {type: integer, description: '`0` in list endpoints; populated by `GET /fixture/{fixtureId}`.'}
+        leagueId: {type: integer, format: int64}
+        leagueName: {type: string}
+        leagueShortName: {type: string}
+        leagueForeColour: {type: string, nullable: true}
+        leagueBackColour: {type: string, nullable: true}
+        venueId: {type: integer, format: int64}
+        venueName: {type: string}
+        venueMap: {type: string, nullable: true}
+        venuePostcode: {type: string, nullable: true}
+        venueNotes: {type: string, nullable: true}
+        dateTime: {$ref: '#/components/schemas/LocalDateTime'}
+        comingSoon: {type: boolean}
+        scoreCanBeEntered: {type: boolean}
+        scoreEnteredBy: {type: integer, format: int64, nullable: true, description: User id.}
+        cardHasResult: {type: boolean}
+        unentered: {type: boolean}
+        unconfirmed: {type: boolean}
+        confirmed: {type: boolean}
+        late: {type: boolean}
+        badge: {type: string, nullable: true, description: 'Status label, e.g. "Confirmed", "Unconfirmed", "No result".'}
+        cssName: {type: string, nullable: true, description: 'e.g. "confirmed", "unconfirmed", "unentered".'}
+        link: {type: string, description: Client route., example: /league/1/fixture/673}
+        toBeConfirmedByClub:
+          type: string
+          description: Always null in observed data; actual type unknown.
+          nullable: true
+        toBeConfirmedByTeam:
+          type: string
+          description: Always null in observed data; actual type unknown.
+          nullable: true
+        leagueColourScheme:
+          type: object
+          allOf: [{$ref: '#/components/schemas/ColourScheme'}]
+          nullable: true
+        sportFixtureAttributes:
+          type: array
+          items: {$ref: '#/components/schemas/SportAttribute'}
+        playerDescriptions:
+          type: array
+          nullable: true
+          description: Match-card position labels, e.g. `O1`..`O6`.
+          items: {type: string}
+    FixtureAttributeValue:
+      type: object
+      properties:
+        fixtureId: {type: integer, format: int64}
+        attributeId: {type: integer, format: int64}
+        attributeName: {type: string, example: Number of courts}
+        attributeValue: {type: string, example: '2'}
+    MatchResult:
+      type: object
+      properties:
+        fixtureId: {type: integer, format: int64}
+        divisionId: {type: integer, format: int64}
+        divisionName: {type: string, example: Open 6 Division 3}
+        divisionShortName: {type: string, example: O6 Div 3}
+        fixtureDate: {$ref: '#/components/schemas/LocalDateTime'}
+        homeTeamId: {type: integer, format: int64}
+        homeClubName: {type: string}
+        homeTeamName: {type: string}
+        homeForeColour: {type: string, nullable: true}
+        homeBackColour: {type: string, nullable: true}
+        homeTeamGamePoints: {type: integer}
+        homeTeamDivisionPoints: {type: number}
+        awayTeamId: {type: integer, format: int64}
+        awayClubName: {type: string}
+        awayTeamName: {type: string}
+        awayForeColour: {type: string, nullable: true}
+        awayBackColour: {type: string, nullable: true}
+        awayTeamGamePoints: {type: integer}
+        awayTeamDivisionPoints: {type: number}
+        leagueId: {type: integer, format: int64}
+        leagueName: {type: string}
+        link: {type: string, example: /club/18/fixture/673}
+    ReportRow:
+      type: object
+      properties:
+        fixtureDate:
+          type: string
+          allOf: [{$ref: '#/components/schemas/LocalDateTime'}]
+          description: Present for `outstandingresults` only.
+        homeClub: {type: string}
+        homeTeam: {type: string}
+        awayClub: {type: string}
+        awayTeam: {type: string}
+    AddFixtureRequest:
+      type: object
+      required: [venueId, dateTime, divisionId, homeTeam, awayTeam, savingClubId]
+      properties:
+        venueId: {type: integer, format: int64}
+        dateTime: {type: string, description: Fixture date-time (ISO 8601).}
+        divisionId: {type: integer, format: int64}
+        homeTeam: {$ref: '#/components/schemas/Team'}
+        awayTeam: {$ref: '#/components/schemas/Team'}
+        savingClubId: {type: integer, format: int64, description: Club on whose behalf the fixture is saved.}
+        sportsFixtureAttributes:
+          type: array
+          description: Note the spelling (`sports...`) used by the client in requests.
+          items: {$ref: '#/components/schemas/SportAttribute'}
+    AddFixtureResult:
+      type: object
+      properties:
+        isNew: {type: boolean}
+        fixtureId: {type: integer, format: int64}
+        message: {type: string, nullable: true}
+    UpdateFixtureRequest:
+      type: object
+      required: [fixtureId, venueId, dateTime, savingClubId]
+      properties:
+        fixtureId: {type: integer, format: int64}
+        venueId: {type: integer, format: int64}
+        dateTime: {type: string, description: Fixture date-time (ISO 8601).}
+        savingClubId: {type: integer, format: int64}
+        sportsFixtureAttributes:
+          type: array
+          items: {$ref: '#/components/schemas/SportAttribute'}
+    ImportFixture:
+      type: object
+      properties:
+        leagueName: {type: string}
+        divisionNameWithFormat: {type: string, example: Open 6 Division 3}
+        homeClub: {type: string}
+        homeTeam: {type: string}
+        awayClub: {type: string}
+        awayTeam: {type: string}
+        venueName: {type: string}
+        dateTime: {type: string, description: UTC ISO 8601 string computed by the client from UK local date and time.}
+        sportFixtureAttributes:
+          type: array
+          items: {$ref: '#/components/schemas/SportAttribute'}
+    ImportFixturesResult:
+      type: object
+      properties:
+        numberOfFixturesAdded: {type: integer}
+        confirmedFixtures:
+          type: array
+          items: {type: string}
+        ignoredFixtures:
+          type: array
+          items: {type: string}
+        erroredFixtures:
+          type: array
+          items: {type: string}
+
+    # ------------------------------------------------ match cards / results
+    MatchCardPlayer:
+      type: object
+      properties:
+        personId: {type: integer, format: int64}
+        preferredName: {type: string, nullable: true}
+        familyName: {type: string, nullable: true}
+        givenNames: {type: string, nullable: true}
+        playerDescription: {type: string, nullable: true, description: 'Position label, e.g. `O1`.'}
+        invalidOrMissing: {type: boolean, nullable: true}
+        comment: {type: string, nullable: true}
+    Game:
+      type: object
+      properties:
+        teamOneScore: {type: integer, nullable: true}
+        teamOneInvalid: {type: boolean, nullable: true}
+        teamTwoScore: {type: integer, nullable: true}
+        teamTwoInvalid: {type: boolean, nullable: true}
+        notNeeded: {type: boolean, description: Game not required because the set was already decided.}
+    MatchSet:
+      type: object
+      description: One rubber on the match card.
+      properties:
+        numberOfGames: {type: integer, example: 3}
+        playingOrder: {type: integer}
+        breakDisplayAfter: {type: boolean}
+        resolved: {type: boolean}
+        tOnePlayers:
+          type: array
+          description: Home-side players in this set.
+          items: {$ref: '#/components/schemas/MatchCardPlayer'}
+        tTwoPlayers:
+          type: array
+          description: Away-side players in this set.
+          items: {$ref: '#/components/schemas/MatchCardPlayer'}
+        games:
+          type: array
+          items: {$ref: '#/components/schemas/Game'}
+    MatchCard:
+      type: object
+      properties:
+        players:
+          type: array
+          description: Two arrays (home, away) of placeholder players.
+          items:
+            type: array
+            items: {$ref: '#/components/schemas/MatchCardPlayer'}
+        sets:
+          type: array
+          items: {$ref: '#/components/schemas/MatchSet'}
+        horizontalrepeat: {type: integer}
+        matchFormatName: {type: string, example: Open 6}
+    TeamScore:
+      type: object
+      properties:
+        teamId: {type: integer, format: int64}
+        gamePoints: {type: integer}
+        matchPoints: {type: integer}
+        divisionPoints: {type: integer}
+        won: {type: boolean}
+        lost: {type: boolean}
+        drawn: {type: boolean}
+    FixtureResult:
+      type: object
+      properties:
+        fixtureId: {type: integer, format: int64}
+        matchFormatId: {type: integer, format: int64}
+        submittedByUserId: {type: integer, format: int64}
+        playersJson:
+          type: string
+          description: JSON-encoded `TeamPlayerLineups` (array of two arrays of `TeamPlayer`).
+        savePlayers: {type: boolean}
+        resultJson:
+          type: string
+          description: JSON-encoded array of `MatchSet`.
+        homeTeamId: {type: integer, format: int64}
+        awayTeamId: {type: integer, format: int64}
+        userCanConfirm: {type: boolean}
+        userCanEditScore: {type: boolean}
+        scoreEnteredDetails: {type: string, nullable: true, example: Score entered by P. Simpson on 03 Sep.}
+        scoreConfirmedDetails: {type: string, nullable: true, example: Score confirmed by M. Wheeler on 04 Sep.}
+        scores:
+          type: array
+          description: Home team first, then away team.
+          items: {$ref: '#/components/schemas/TeamScore'}
+    SaveFixtureResultRequest:
+      type: object
+      required: [FixtureId, MatchFormatId, PlayersJson, ResultJson, HomeTeamId, AwayTeamId]
+      properties:
+        FixtureId: {type: integer, format: int64}
+        MatchFormatId: {type: integer, format: int64}
+        PlayersJson: {type: string, description: JSON-encoded `TeamPlayerLineups`.}
+        ResultJson: {type: string, description: JSON-encoded array of `MatchSet`.}
+        HomeTeamId: {type: integer, format: int64}
+        AwayTeamId: {type: integer, format: int64}
+        SavePlayers: {type: boolean, description: '`true` when the player selection changed.'}
+    SaveFixtureResultResponse:
+      type: object
+      properties:
+        isFirstSave: {type: boolean}
+        cardHasResult: {type: boolean}
+        atLeastOneScoreIsValid: {type: boolean}
+        atLeastOneScoreIsInvalid: {type: boolean}
+        players: {$ref: '#/components/schemas/TeamPlayerLineups'}
+        sets:
+          type: array
+          items: {$ref: '#/components/schemas/MatchSet'}
+        scores:
+          type: array
+          items: {$ref: '#/components/schemas/TeamScore'}
+
+    # ------------------------------------------------ notes
+    Note:
+      type: object
+      properties:
+        id: {type: integer, format: int64}
+        title: {type: string}
+        content: {type: string, description: HTML.}
+        created: {$ref: '#/components/schemas/LocalDateTime'}
+        fromDate:
+          type: string
+          allOf: [{$ref: '#/components/schemas/LocalDateTime'}]
+          nullable: true
+        toDate:
+          type: string
+          allOf: [{$ref: '#/components/schemas/LocalDateTime'}]
+          nullable: true
+        headerBackColour: {$ref: '#/components/schemas/HexColour'}
+        headerTextColour: {$ref: '#/components/schemas/HexColour'}
+    AddNoteRequest:
+      type: object
+      required: [Type, Id, NoteTitle, NoteContent]
+      properties:
+        Type: {type: string, enum: [league, club]}
+        Id: {type: integer, format: int64, description: League or club id.}
+        NoteTitle: {type: string}
+        NoteContent: {type: string, description: HTML.}
+        ValidFrom: {type: string, nullable: true, description: ISO 8601 date-time.}
+        ValidUntil: {type: string, nullable: true, description: ISO 8601 date-time.}
+        HeaderBackColour: {$ref: '#/components/schemas/HexColour'}
+        HeaderTextColour: {$ref: '#/components/schemas/HexColour'}
+
+    # ------------------------------------------------ messages
+    Message:
+      type: object
+      description: Inferred from the client UI; not observed.
+      properties:
+        id: {type: integer, format: int64}
+        groupMessageId: {type: integer, format: int64, nullable: true, description: Thread id.}
+        messageTitle: {type: string}
+        messageContent: {type: string, description: HTML.}
+        sender:
+          type: object
+          allOf: [{$ref: '#/components/schemas/PersonName'}]
+          nullable: true
+        receiver:
+          type: object
+          allOf: [{$ref: '#/components/schemas/PersonName'}]
+          nullable: true
+        anonymousContact: {type: string, nullable: true, description: Email of an anonymous sender.}
+        sent: {$ref: '#/components/schemas/LocalDateTime'}
+        read:
+          type: string
+          allOf: [{$ref: '#/components/schemas/LocalDateTime'}]
+          nullable: true
+        deleted:
+          type: string
+          allOf: [{$ref: '#/components/schemas/LocalDateTime'}]
+          nullable: true
+        fixtureId: {type: integer, format: int64, nullable: true}
+        canBeRepliedTo: {type: boolean}
+        isForCurrentUser: {type: boolean}
+    MessageReference:
+      type: object
+      required: [messageId]
+      properties:
+        messageId: {type: integer, format: int64}
+    AddMessageRequest:
+      type: object
+      required: [messageRecipientId, messageTitle, messageContent]
+      properties:
+        messageRecipientId: {type: integer, format: int64, description: Recipient user id (e.g. `Officer.userId`).}
+        messageRecipientName: {type: string}
+        messageSender:
+          type: string
+          nullable: true
+          description: Sender email address; anonymous senders only.
+        messageTitle: {type: string}
+        messageContent: {type: string}
+
+    # ------------------------------------------------ user / auth
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username: {type: string, format: email}
+        password: {type: string, format: password}
+    CreateUserRequest:
+      type: object
+      required: [username, password, confirmPassword]
+      properties:
+        username: {type: string, format: email}
+        password: {$ref: '#/components/schemas/Password'}
+        confirmPassword: {$ref: '#/components/schemas/Password'}
+    ConfirmUserRequest:
+      type: object
+      required: [verificationCode, memorableCode]
+      properties:
+        verificationCode: {type: string, description: Code emailed after registration.}
+        memorableCode: {$ref: '#/components/schemas/MemorableCode'}
+    UserSession:
+      type: object
+      description: Inferred from client usage; may contain further fields.
+      properties:
+        userId: {type: integer, format: int64, description: '`0` when the operation failed.'}
+        token: {type: string, description: JWT for the `Authorization` header.}
+        confirmed: {type: boolean}
+        message: {type: string, nullable: true}
+    ChangePasswordRequest:
+      type: object
+      required: [OldPassword, NewPassword, NewPasswordConfirm, VerificationCode]
+      properties:
+        OldPassword: {type: string, format: password}
+        NewPassword: {$ref: '#/components/schemas/Password'}
+        NewPasswordConfirm: {$ref: '#/components/schemas/Password'}
+        VerificationCode: {type: string, description: Code from `GET /user/changepasswordnotify`.}
+    ForgottenPasswordRequest:
+      type: object
+      required: [email, memorableCode]
+      properties:
+        email: {type: string, format: email}
+        memorableCode: {$ref: '#/components/schemas/MemorableCode'}
+    ResetForgottenPasswordRequest:
+      type: object
+      required: [email, password, confirmPassword, verificationCode]
+      properties:
+        email: {type: string, format: email}
+        password: {$ref: '#/components/schemas/Password'}
+        confirmPassword: {$ref: '#/components/schemas/Password'}
+        verificationCode: {type: string}
+    UserPreferences:
+      type: object
+      properties:
+        directMessages: {type: boolean}
+        twoWeekFixture: {type: boolean, description: Reminder two weeks before a fixture.}
+        oneWeekFixture: {type: boolean, description: Reminder one week before a fixture.}
+        leagueNews: {type: boolean}
+        clubNews: {type: boolean}
+        acceptPublicMessages: {type: boolean, description: Allow messages from anonymous visitors.}
+    EntityReference:
+      type: object
+      required: [entityId, entityType]
+      properties:
+        entityId: {type: integer, format: int64}
+        entityType: {type: string, enum: [league, club, team]}
+    Role:
+      type: object
+      properties:
+        roleId: {$ref: '#/components/schemas/RoleId'}
+        name: {type: string}
+        selected: {type: boolean}
+    EntityRoles:
+      allOf:
+        - $ref: '#/components/schemas/EntityReference'
+        - type: object
+          properties:
+            roles:
+              type: array
+              items: {$ref: '#/components/schemas/Role'}
+
+    # ------------------------------------------------ favourites / calendar
+    Favourite:
+      type: object
+      properties:
+        id: {type: integer, format: int64}
+        route: {type: string, example: /league/1/home}
+        description: {type: string}
+    CalendarFeed:
+      type: object
+      properties:
+        calendarFeed: {type: string, format: uri, description: iCalendar subscription URL.}
+
+    # ------------------------------------------------ invites / admin
+    SendInviteRequest:
+      type: object
+      required: [emailAddress, personId, clubId]
+      properties:
+        emailAddress: {type: string, format: email}
+        personId: {type: integer, format: int64}
+        clubId: {type: integer, format: int64}
+        clubRoles:
+          type: array
+          description: One entry with `entityType` = `club`.
+          items: {$ref: '#/components/schemas/EntityRoles'}
+        teamRoles:
+          type: array
+          description: One entry per team (`entityType` = `team`, `entityId` = team id, role 1 = Captain).
+          items: {$ref: '#/components/schemas/EntityRoles'}
+    PendingApproval:
+      type: object
+      properties:
+        id: {type: integer, format: int64}
+        email: {type: string}
+        entityName: {type: string}
+        roleType: {type: string}
+        roleName: {type: string}
+    ApprovalResult:
+      type: object
+      properties:
+        succeeded: {type: boolean}
+        updated: {type: integer, description: Number of roles updated.}
