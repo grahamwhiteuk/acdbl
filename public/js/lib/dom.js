@@ -2,6 +2,8 @@
 // data never reaches innerHTML; the one exception (league/club descriptions)
 // goes through sanitizeHtml(), which rebuilds an allow-listed copy.
 
+import { withBase } from './base.js';
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 function classList(value) {
@@ -29,6 +31,8 @@ export function h(tag, props, ...children) {
         for (const [prop, v] of Object.entries(value)) if (v != null) el.style.setProperty(prop, v);
       } else if (key === 'value' || key === 'checked' || key === 'selected') el[key] = value;
       else if (key.startsWith('on') && typeof value === 'function') el.addEventListener(key.slice(2), value);
+      // App links are written root-relative ("/league/1"); point them under the deployment prefix.
+      else if (key === 'href' && tag === 'a') el.setAttribute(key, withBase(value));
       else el.setAttribute(key, value === true ? '' : value);
     }
   }

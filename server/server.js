@@ -28,9 +28,20 @@ const SECURITY_HEADERS = {
   'permissions-policy': 'camera=(), microphone=(), geolocation=()',
 };
 
-export function createApp({ upstream = DEFAULT_UPSTREAM, publicDir = path.join(here, '..', 'public'), fetchImpl, log = () => {} } = {}) {
+// "acdbl", "/acdbl/" -> "/acdbl"; "", "/" -> "".
+export function normaliseBasePath(value) {
+  const trimmed = String(value || '').trim().replace(/^\/+|\/+$/g, '');
+  if (!trimmed) return '';
+  if (!/^[A-Za-z0-9._~\-/]+$/.test(trimmed) || trimmed.split('/').some((seg) => !seg || seg.startsWith('.'))) {
+    throw new Error(`Invalid BASE_PATH: ${value}`);
+  }
+  return `/${trimmed}`;
+}
+
+export function createApp({ upstream = DEFAULT_UPSTREAM, publicDir = path.join(here, '..', 'public'), basePath = '', fetchImpl, log = () => {} } = {}) {
+  const base = normaliseBasePath(basePath);
   const proxy = createProxy({ upstream, fetchImpl });
-  const serveStatic = createStatic({ root: publicDir });
+  const serveStatic = createStatic({ root: publicDir, basePath: base });
 
   const server = http.createServer(async (req, res) => {
     const started = Date.now();
@@ -49,6 +60,17 @@ export function createApp({ upstream = DEFAULT_UPSTREAM, publicDir = path.join(h
     } catch {
       res.writeHead(400).end();
       return;
+    }
+
+    if (base) {
+      // Behind a reverse proxy at e.g. /acdbl/. Accept requests with the prefix (proxy passes the
+      // path through) or without it (proxy strips it); either way the app sees root-relative paths.
+      if (url.pathname === base) {
+        res.writeHead(301, { location: `${base}/${url.search}`, 'cache-control': 'no-cache' });
+        res.end();
+        return;
+      }
+      if (url.pathname.startsWith(`${base}/`)) url.pathname = url.pathname.slice(base.length);
     }
 
     try {
@@ -79,10 +101,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const host = process.env.HOST || '127.0.0.1';
   const { server } = createApp({
     upstream: process.env.UPSTREAM_API || DEFAULT_UPSTREAM,
+    basePath: process.env.BASE_PATH,
     log: process.env.QUIET ? undefined : (line) => console.log(line),
   });
   server.listen(port, host, () => {
-    console.log(`Courtside running at http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`);
+    const base = normaliseBasePath(process.env.BASE_PATH);
+    console.log(`Courtside running at http://${host === '0.0.0.0' ? 'localhost' : host}:${port}${base}/`);
   });
   const shutdown = () => server.close(() => process.exit(0));
   process.on('SIGINT', shutdown);

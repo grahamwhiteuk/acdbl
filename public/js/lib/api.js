@@ -1,6 +1,8 @@
 // Browser-side API client: talks to the local proxy, de-duplicates concurrent
 // requests and keeps responses briefly in memory so moving between pages is instant.
 
+import { withBase } from './base.js';
+
 const DEFAULT_TTL = 60_000;
 const cache = new Map();
 
@@ -26,7 +28,7 @@ async function fetchWithRetry(url) {
 async function request(path) {
   let response;
   try {
-    response = await fetchWithRetry(`/api/${path}`);
+    response = await fetchWithRetry(withBase(`/api/${path}`));
   } catch {
     throw new ApiError("We couldn't reach the server. Check your connection and try again.", { kind: 'network' });
   }
@@ -76,5 +78,5 @@ export function get(path, { ttl = DEFAULT_TTL } = {}) {
 }
 
 export function apiUrl(path) {
-  return `/api/${path}`;
+  return withBase(`/api/${path}`);
 }

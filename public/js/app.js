@@ -5,7 +5,7 @@ import { api } from './lib/data.js';
 import { currentLeagueId, leagueContext, leagues, resolveDefaultLeague } from './lib/context.js';
 import { load, save } from './lib/store.js';
 import { formatNumber } from './lib/format.js';
-import { replacePath, route, startRouter } from './router.js';
+import { currentPath, replacePath, route, startRouter } from './router.js';
 import { initSearch, open as openSearch } from './components/search.js';
 import { emptyState, initTooltips, pageHead } from './components/ui.js';
 import { aboutPage, clubsPage, fixturesPage, overview, rankingsPage, tables, venuesPage } from './views/league.js';
@@ -212,7 +212,7 @@ initSheet();
 initSearch({ context: () => (currentLeagueId() ? leagueContext(currentLeagueId()) : null) });
 
 window.addEventListener('leaguechange', () => {
-  renderNav(location.pathname);
+  renderNav(currentPath());
   updateBrand();
 });
 

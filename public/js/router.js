@@ -1,6 +1,10 @@
 // History-API router with link interception, scroll restoration and
 // accessible focus management after each navigation.
+//
+// Routes, handlers and navigate() all work with app paths ("/league/1"); the router adds and
+// removes the deployment prefix (see lib/base.js) when talking to the address bar.
 
+import { BASE, stripBase, withBase } from './lib/base.js';
 import { h } from './lib/dom.js';
 import { announce, errorBox, emptyState, hideTooltip, skeleton } from './components/ui.js';
 
@@ -13,6 +17,11 @@ let currentKey = null;
 // The path the active handler was started for; late async work from an earlier page must not touch the URL.
 let activePath = null;
 const scrollPositions = new Map();
+
+// The current app path, without the deployment prefix.
+export function currentPath() {
+  return stripBase(location.pathname);
+}
 
 export function route(pattern, handler) {
   const keys = [];
@@ -53,14 +62,15 @@ export function navigate(href, { replace = false } = {}) {
   }
   scrollPositions.set(currentKey || stateKey(), window.scrollY);
   const state = { key: Math.random().toString(36).slice(2) };
-  if (replace) history.replaceState(state, '', url.pathname + url.search + url.hash);
-  else history.pushState(state, '', url.pathname + url.search + url.hash);
+  const target = withBase(url.pathname) + url.search + url.hash;
+  if (replace) history.replaceState(state, '', target);
+  else history.pushState(state, '', target);
   render({ scroll: 'top' });
 }
 
 // Update the query string without re-rendering (filters, tabs). Ignored once the user has moved on.
 export function setQuery(params) {
-  if (activePath !== null && location.pathname !== activePath) return;
+  if (activePath !== null && currentPath() !== activePath) return;
   const url = new URL(location.href);
   for (const [k, v] of Object.entries(params)) {
     if (v == null || v === '' || v === false) url.searchParams.delete(k);
@@ -75,9 +85,9 @@ export function query() {
 
 // Replace the current URL, but only if the user is still on the page that asked.
 export function replacePath(fromPath, toPath) {
-  if (location.pathname !== fromPath) return false;
-  history.replaceState(history.state, '', toPath);
-  activePath = new URL(toPath, location.origin).pathname;
+  if (currentPath() !== fromPath) return false;
+  history.replaceState(history.state, '', withBase(toPath));
+  activePath = stripBase(new URL(toPath, location.origin).pathname);
   lastPath = activePath;
   return true;
 }
@@ -99,7 +109,7 @@ function focusHeading() {
 
 async function render({ scroll } = {}) {
   const token = ++renderToken;
-  const path = location.pathname;
+  const path = currentPath();
   const samePage = path === lastPath;
   lastPath = path;
   activePath = path;
@@ -191,13 +201,16 @@ export function startRouter({ main, onRoute }) {
     const a = e.target.closest('a[href]');
     if (!a || a.target || a.hasAttribute('download')) return;
     const url = new URL(a.href, location.href);
-    if (url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
+    if (url.origin !== location.origin) return;
+    const path = stripBase(url.pathname);
+    // Leave links outside the app (other sites on this host) and API downloads to the browser.
+    if ((BASE && path === url.pathname) || path.startsWith('/api/')) return;
     e.preventDefault();
     if (url.pathname === location.pathname && url.search === location.search && url.hash) {
       elementForHash(url.hash)?.scrollIntoView({ behavior: 'smooth' });
       return;
     }
-    navigate(url.pathname + url.search + url.hash);
+    navigate(path + url.search + url.hash);
   });
 
   window.addEventListener('popstate', () => {

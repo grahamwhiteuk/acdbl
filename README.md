@@ -23,6 +23,28 @@ npm test             # proxy + logic tests
 | `HOST`         | `127.0.0.1`                                             | Interface (`0.0.0.0` to expose) |
 | `UPSTREAM_API` | `https://productionmeetandplaycoukapi.azurewebsites.net` | API to proxy                    |
 | `QUIET`        | unset                                                   | Set to disable request logging  |
+| `BASE_PATH`    | unset                                                   | URL prefix, e.g. `/acdbl`       |
+
+### Serving under a sub-path
+
+To run Courtside behind a reverse proxy at a sub-path such as `https://example.org/acdbl/`, set
+`BASE_PATH=/acdbl`. The server then rewrites the asset links in `index.html`, and the front end
+works out the prefix from where its scripts were loaded. It accepts requests with or without the
+prefix, so the proxy can either pass the path through or strip it. For nginx:
+
+```nginx
+location /acdbl/ {
+    proxy_pass http://127.0.0.1:8080;   # no trailing slash: the /acdbl/ prefix is passed through
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+```sh
+BASE_PATH=/acdbl npm start
+```
 
 ## What's in the app
 

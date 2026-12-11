@@ -18,7 +18,13 @@ const MIME = {
 
 const COMPRESSIBLE = new Set(['.html', '.css', '.js', '.json', '.webmanifest', '.svg', '.txt']);
 
-export function createStatic({ root }) {
+// Point root-relative src/href attributes in HTML at the deployment prefix ("/js/app.js" -> "/acdbl/js/app.js").
+export function rebaseHtml(html, basePath) {
+  if (!basePath) return html;
+  return html.replace(/(\s(?:src|href)=")\/(?!\/)/g, `$1${basePath}/`);
+}
+
+export function createStatic({ root, basePath = '' }) {
   const rootDir = path.resolve(root);
   const memo = new Map();
 
@@ -53,8 +59,9 @@ export function createStatic({ root }) {
   async function load(file, info) {
     const cached = memo.get(file);
     if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) return cached;
-    const body = await readFile(file);
     const ext = path.extname(file);
+    let body = await readFile(file);
+    if (ext === '.html' && basePath) body = Buffer.from(rebaseHtml(body.toString('utf8'), basePath));
     const entry = {
       mtimeMs: info.mtimeMs,
       size: info.size,

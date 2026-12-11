@@ -2,6 +2,7 @@
 
 import { parseDate } from './format.js';
 import { teamLabel } from './data.js';
+import { withBase } from './base.js';
 
 const VTIMEZONE = [
   'BEGIN:VTIMEZONE',
@@ -69,7 +70,7 @@ export function fixturesToIcs(fixtures, { calendarName = 'Badminton fixtures', d
       `${f.matchFormatName} ${f.divisionName}`,
       f.leagueName,
       f.venueMap ? `Map: ${f.venueMap}` : null,
-      globalThis.location ? `${globalThis.location.origin}/fixture/${f.fixtureId}` : null,
+      globalThis.location ? `${globalThis.location.origin}${withBase(`/fixture/${f.fixtureId}`)}` : null,
     ]
       .filter(Boolean)
       .join('\n');

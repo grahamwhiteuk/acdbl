@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { gunzipSync } from 'node:zlib';
-import { createApp } from '../server/server.js';
+import { createApp, normaliseBasePath } from '../server/server.js';
 import { isAllowedPath } from '../server/proxy.js';
 
 function fakeUpstream(routes) {
@@ -18,9 +18,9 @@ function fakeUpstream(routes) {
   return { calls, fetchImpl };
 }
 
-async function withServer(routes, fn) {
+async function withServer(routes, fn, options = {}) {
   const upstream = fakeUpstream(routes);
-  const { server } = createApp({ upstream: 'https://upstream.test', fetchImpl: upstream.fetchImpl });
+  const { server } = createApp({ upstream: 'https://upstream.test', fetchImpl: upstream.fetchImpl, ...options });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
@@ -263,4 +263,44 @@ test('serves the SPA shell for client routes and blocks dotfiles/traversal', asy
     assert.equal((await fetch(`${base}/.env`)).status, 404);
     assert.equal((await fetch(`${base}/%2e%2e/package.json`)).status, 404);
   });
+});
+
+test('normalises the base path', () => {
+  assert.equal(normaliseBasePath(undefined), '');
+  assert.equal(normaliseBasePath('/'), '');
+  assert.equal(normaliseBasePath('acdbl'), '/acdbl');
+  assert.equal(normaliseBasePath('/acdbl/'), '/acdbl');
+  assert.equal(normaliseBasePath('/apps/acdbl'), '/apps/acdbl');
+  assert.throws(() => normaliseBasePath('/a/../b'));
+  assert.throws(() => normaliseBasePath('/a"b'));
+});
+
+test('serves the app under a base path, with or without the prefix on requests', async () => {
+  await withServer(
+    { 'leagues/1': { body: '{"leagueId":1}' } },
+    async (base) => {
+      const bare = await fetch(`${base}/acdbl?x=1`, { redirect: 'manual' });
+      assert.equal(bare.status, 301);
+      assert.equal(bare.headers.get('location'), '/acdbl/?x=1');
+
+      const page = await fetch(`${base}/acdbl/league/1/tables`);
+      assert.equal(page.status, 200);
+      const html = await page.text();
+      assert.match(html, /<script type="module" src="\/acdbl\/js\/app\.js">/);
+      assert.match(html, /<link rel="stylesheet" href="\/acdbl\/css\/app\.css">/);
+      assert.match(html, /<a class="brand" href="\/acdbl\/"/);
+      assert.match(html, /href="#main"/);
+      assert.doesNotMatch(html, /(src|href)="\/(?!acdbl\/)/);
+
+      assert.equal((await fetch(`${base}/acdbl/js/app.js`)).status, 200);
+      assert.equal((await fetch(`${base}/acdbl/api/leagues/1`)).status, 200);
+      assert.equal((await fetch(`${base}/acdbl/healthz`)).status, 200);
+
+      // A proxy that strips the prefix still works.
+      assert.equal((await fetch(`${base}/js/app.js`)).status, 200);
+      assert.equal((await fetch(`${base}/api/leagues/1`)).status, 200);
+      assert.match(await (await fetch(`${base}/league/1`)).text(), /src="\/acdbl\/js\/app\.js"/);
+    },
+    { basePath: '/acdbl' },
+  );
 });
